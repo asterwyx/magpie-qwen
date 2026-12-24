@@ -1,0 +1,282 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { QwenWorkAuthPlugin, _internal } from "./index.js"
+
+const { parseAccountContext } = _internal
+const NOW = Date.parse("2026-12-24T09:00:00Z")
+const DAY = 24 * 60 * 60
+
+const ctx = (extra = {}) => ({ data: { plan: { name: "Pro" }, quota: { total: 100, used: 25 }, ...extra } })
+const wallets = (pools, batches = []) => ({
+  data: {
+    daily_credits: { total_balance: pools.daily ?? 0 },
+    monthly_credits: { total_balance: pools.monthly ?? 0 },
+    longterm_credits: { total_balance: pools.longterm ?? 0 },
+    active_wallets: { wallets: batches },
+  },
+})
+const windowNamed = (out, name) => out.windows.find((w) => w.name === name)
+
+test("a quota window gains the plan refresh and a monthly cycle", () => {
+  const out = parseAccountContext(
+    ctx({ plan: { name: "Pro", next_refresh_date: "2027-01-01T00:00:00+08:00" } }),
+    undefined,
+    NOW,
+  )
+  assert.equal(out.until, "2026-12-31T16:00:00.000Z")
+  assert.equal(out.windows.length, 1)
+  assert.deepEqual(out.windows[0], {
+    name: "Credits",
+    used: 25,
+    display: "25 / 100 credits",
+    resetsAt: "2026-12-31T16:00:00.000Z",
+    startsAt: "2026-11-30T16:00:00.000Z",
+    span: 31 * DAY,
+  })
+})
+
+test("a refresh that is not a month start keeps only resetsAt", () => {
+  const out = parseAccountContext(
+    ctx({ plan: { name: "Pro", next_refresh_date: "2027-01-15T12:00:00Z" } }),
+    undefined,
+    NOW,
+  )
+  assert.equal(out.until, "2027-01-15T12:00:00.000Z")
+  assert.equal(out.windows[0].resetsAt, "2027-01-15T12:00:00.000Z")
+  assert.equal(out.windows[0].span, undefined)
+  assert.equal(out.windows[0].startsAt, undefined)
+})
+
+test("an unreadable refresh is left out instead of throwing", () => {
+  const out = parseAccountContext(
+    ctx({ plan: { name: "Pro", next_refresh_date: "not-a-date" } }),
+    undefined,
+    NOW,
+  )
+  assert.equal(out.until, undefined)
+  assert.equal(out.windows[0].resetsAt, undefined)
+  assert.equal(out.windows[0].used, 25)
+})
+
+test("wallets form daily, monthly and long-term balance windows beside the total", () => {
+  const w = wallets(
+    { daily: 10, monthly: 100, longterm: 40 },
+    [
+      { balance: 10, valid_to: "2026-12-24T23:00:00+08:00" },
+      { balance: 100, valid_to: "2027-01-01T00:00:00+08:00" },
+      { balance: 40, valid_to: "2027-03-01T00:00:00+08:00" },
+    ],
+  )
+  const out = parseAccountContext(
+    { data: { plan: { name: "Pro" }, quota: { total: null, used: null, remaining: 150 } } },
+    w,
+    NOW,
+  )
+  assert.equal(out.balance, "150 credits (daily 10 · monthly 100 · long-term 40)")
+  assert.deepEqual(
+    out.windows.map((x) => x.name),
+    ["Credits", "Daily credits", "Monthly credits", "Long-term credits"],
+  )
+  assert.equal(out.windows[0].balance, 150)
+  assert.equal(out.windows[0].runsOutAt, "2026-12-24T15:00:00.000Z")
+  assert.equal(out.windows[0].runsOut, 10)
+
+  const daily = windowNamed(out, "Daily credits")
+  assert.equal(daily.resetsAt, "2026-12-24T15:00:00.000Z")
+  assert.equal(daily.span, DAY)
+  assert.equal(daily.startsAt, "2026-12-23T15:00:00.000Z")
+
+  const monthly = windowNamed(out, "Monthly credits")
+  assert.equal(monthly.resetsAt, "2026-12-31T16:00:00.000Z")
+  assert.equal(monthly.span, 31 * DAY)
+  assert.equal(monthly.startsAt, "2026-11-30T16:00:00.000Z")
+
+  const longterm = windowNamed(out, "Long-term credits")
+  assert.equal(longterm.resetsAt, "2027-02-28T16:00:00.000Z")
+  assert.equal(longterm.span, Math.round((Date.parse("2027-02-28T16:00:00Z") - NOW) / 1000))
+  assert.equal(longterm.startsAt, new Date(NOW).toISOString())
+
+  for (const name of ["Daily credits", "Monthly credits", "Long-term credits"]) {
+    assert.equal(windowNamed(out, name).aside, true, `${name} is a wallet, not the allowance`)
+    assert.equal(windowNamed(out, name).unit, "credits")
+  }
+  assert.equal(windowNamed(out, "Credits").aside, undefined)
+})
+
+test("zero pools are left out, not shown as spent wallets", () => {
+  const out = parseAccountContext(
+    { data: { plan: { name: "Free" }, quota: { total: null, remaining: 20 } } },
+    wallets({ daily: 0, monthly: 20, longterm: 0 }, [{ balance: 20, valid_to: "2027-01-01T00:00:00+08:00" }]),
+    NOW,
+  )
+  assert.deepEqual(
+    out.windows.map((x) => x.name),
+    ["Credits", "Monthly credits"],
+  )
+  assert.equal(windowNamed(out, "Monthly credits").balance, 20)
+})
+
+test("missing, invalid and expired valid_to never invent a reset", () => {
+  for (const batches of [
+    [],
+    [{ balance: 50 }],
+    [{ balance: 50, valid_to: "not-a-date" }],
+    [{ balance: 50, valid_to: "2026-12-01T00:00:00+08:00" }],
+  ]) {
+    const out = parseAccountContext({ data: { plan: { name: "Free" } } }, wallets({ monthly: 50 }, batches), NOW)
+    const monthly = windowNamed(out, "Monthly credits")
+    assert.equal(monthly.balance, 50)
+    assert.equal(monthly.resetsAt, undefined)
+    assert.equal(monthly.span, undefined)
+    assert.equal(monthly.startsAt, undefined)
+  }
+})
+
+test("non-positive and expired batches are skipped without blocking the rest", () => {
+  const out = parseAccountContext(
+    { data: { plan: { name: "Free" } } },
+    wallets({ monthly: 50 }, [
+      { balance: 0, valid_to: "2027-01-01T00:00:00+08:00" },
+      { balance: -3, valid_to: "2027-01-01T00:00:00+08:00" },
+      { balance: 50, valid_to: "2026-12-01T00:00:00+08:00" },
+      { balance: 50, valid_to: "2027-01-01T00:00:00+08:00" },
+    ]),
+    NOW,
+  )
+  assert.equal(windowNamed(out, "Monthly credits").resetsAt, "2026-12-31T16:00:00.000Z")
+})
+
+test("equal pools take their batches in expiry order", () => {
+  const out = parseAccountContext(
+    { data: { plan: { name: "Free" } } },
+    wallets({ monthly: 100, longterm: 100 }, [
+      { balance: 100, valid_to: "2027-03-01T00:00:00+08:00" },
+      { balance: 100, valid_to: "2027-01-01T00:00:00+08:00" },
+    ]),
+    NOW,
+  )
+  assert.equal(windowNamed(out, "Monthly credits").resetsAt, "2026-12-31T16:00:00.000Z")
+  assert.equal(windowNamed(out, "Long-term credits").resetsAt, "2027-02-28T16:00:00.000Z")
+})
+
+test("a pool whose batches do not reconcile gets no invented reset", () => {
+  const out = parseAccountContext(
+    { data: { plan: { name: "Free" } } },
+    wallets({ monthly: 100, longterm: 50 }, [
+      { balance: 100, valid_to: "2027-01-01T00:00:00+08:00" },
+      { balance: 60, valid_to: "2027-03-01T00:00:00+08:00" },
+    ]),
+    NOW,
+  )
+  // the month-start batch is still a real monthly reset
+  assert.equal(windowNamed(out, "Monthly credits").resetsAt, "2026-12-31T16:00:00.000Z")
+  // the long-term batch is not used to invent a second reset
+  assert.equal(windowNamed(out, "Long-term credits").resetsAt, undefined)
+  assert.equal(windowNamed(out, "Long-term credits").span, undefined)
+})
+
+test("the only pool still needs its batches to reconcile", () => {
+  const out = parseAccountContext(
+    { data: { plan: { name: "Free" } } },
+    wallets({ monthly: 50 }, [{ balance: 80, valid_to: "2027-01-01T00:00:00+08:00" }]),
+    NOW,
+  )
+  const monthly = windowNamed(out, "Monthly credits")
+  assert.equal(monthly.balance, 50)
+  assert.equal(monthly.resetsAt, undefined)
+})
+
+test("a spent quota keeps the reset it was told", () => {
+  const out = parseAccountContext(
+    {
+      data: {
+        plan: { name: "Pro", next_due_date: "2027-01-01T00:00:00+08:00" },
+        quota: { total: null, remaining: 0, exceeded: true },
+      },
+    },
+    undefined,
+    NOW,
+  )
+  assert.deepEqual(out.windows[0], {
+    name: "Credits",
+    used: 100,
+    display: "no credits left",
+    resetsAt: "2026-12-31T16:00:00.000Z",
+    startsAt: "2026-11-30T16:00:00.000Z",
+    span: 31 * DAY,
+  })
+})
+
+test("wallets alone are enough to show usage", () => {
+  const out = parseAccountContext(
+    { data: { plan: { name: "Free" } } },
+    wallets({ monthly: 50 }, [{ balance: 50, valid_to: "2027-01-01T00:00:00+08:00" }]),
+    NOW,
+  )
+  assert.equal(out.error, undefined)
+  assert.equal(out.windows.length, 1)
+  assert.equal(out.windows[0].name, "Monthly credits")
+})
+
+test("no quota and no wallets keeps the existing error", () => {
+  const out = parseAccountContext({ data: { plan: { name: "Free" } } }, undefined, NOW)
+  assert.equal(out.error, "QwenWork: the account reports no credits")
+})
+
+test("auth.usage reads account-context and wallets for a personal account", async () => {
+  const real = globalThis.fetch
+  const seen = []
+  const soon = new Date(Date.now() + 86400_000).toISOString()
+  const later = new Date(Date.now() + 20 * 86400_000).toISOString()
+  globalThis.fetch = async (input) => {
+    const path = new URL(String(input)).pathname
+    seen.push(path)
+    if (path.includes("account-context"))
+      return new Response(
+        JSON.stringify({
+          data: {
+            plan: { name: "Pro" },
+            user: { is_biz: false },
+            quota: { total: null, used: null, remaining: 120, exceeded: false },
+          },
+        }),
+        { status: 200 },
+      )
+    if (path.includes("wallets"))
+      return new Response(
+        JSON.stringify({
+          data: {
+            daily_credits: { total_balance: 20 },
+            monthly_credits: { total_balance: 100 },
+            longterm_credits: { total_balance: 0 },
+            active_wallets: {
+              wallets: [
+                { balance: 20, valid_to: soon },
+                { balance: 100, valid_to: later },
+              ],
+            },
+          },
+        }),
+        { status: 200 },
+      )
+    return new Response("", { status: 404 })
+  }
+  try {
+    const auth = { type: "oauth", access: "a", refresh: "r", expires: Date.now() + 3_600_000, uid: "u1" }
+    const hooks = await QwenWorkAuthPlugin({ client: { auth: { set: async () => {} } } })
+    const out = await hooks.auth.usage(async () => auth)
+    assert.equal(out.signIn, "kept")
+    assert.equal(out.error, undefined)
+    assert.deepEqual(
+      out.windows.map((w) => [w.name, w.balance, w.aside]),
+      [
+        ["Credits", 120, undefined],
+        ["Daily credits", 20, true],
+        ["Monthly credits", 100, true],
+      ],
+    )
+    assert.deepEqual(seen, ["/api/v1/adapter/user/account-context", "/api/v1/adapter/user/wallets"])
+  } finally {
+    globalThis.fetch = real
+  }
+})

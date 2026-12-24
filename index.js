@@ -466,19 +466,178 @@ const unwrap = (v) =>
   v?.data && typeof v.data === "object" && !Array.isArray(v.data) ? v.data : v && typeof v === "object" ? v : {}
 const finite = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined)
 const POOLS = [
-  ["daily_credits", "daily"],
-  ["monthly_credits", "monthly"],
-  ["longterm_credits", "long-term"],
+  { key: "daily_credits", id: "daily", name: "Daily credits" },
+  { key: "monthly_credits", id: "monthly", name: "Monthly credits" },
+  { key: "longterm_credits", id: "long-term", name: "Long-term credits" },
 ]
 const walletPools = (w) => {
   const d = unwrap(w)
   const out = []
-  for (const [key, name] of POOLS) {
+  for (const { key, id } of POOLS) {
     const p = d[key]
     const b = p && typeof p === "object" ? finite(p.total_balance ?? p.totalBalance) : undefined
-    if (b !== undefined && b > 0) out.push(`${name} ${num(b)}`)
+    if (b !== undefined && b > 0) out.push(`${id} ${num(b)}`)
   }
   return out
+}
+const instant = (v) => {
+  if (typeof v === "number" && Number.isFinite(v)) return v < 1e11 ? v * 1000 : v
+  if (typeof v === "string" && v.trim()) {
+    const t = Date.parse(v)
+    return Number.isFinite(t) ? t : undefined
+  }
+  return undefined
+}
+const ZONE_END = /([+-])(\d{2}):?(\d{2})$/
+const zoneOffset = (iso) => {
+  if (typeof iso !== "string") return 0
+  const m = ZONE_END.exec(iso.trim())
+  if (!m) return 0
+  return (m[1] === "-" ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3])) * 60000
+}
+const monthStart = (at, iso) => {
+  const wall = new Date(at + zoneOffset(iso))
+  return (
+    wall.getUTCDate() === 1 &&
+    wall.getUTCHours() === 0 &&
+    wall.getUTCMinutes() === 0 &&
+    wall.getUTCSeconds() === 0 &&
+    wall.getUTCMilliseconds() === 0
+  )
+}
+// A month window that ends at at began on the same day a month before, in
+// the offset the vendor wrote, as Magpie's own cycleStart does for a month.
+const monthWindow = (at, iso) => {
+  if (!monthStart(at, iso)) return null
+  const off = zoneOffset(iso)
+  const wall = new Date(at + off)
+  const y = wall.getUTCFullYear()
+  const m = wall.getUTCMonth()
+  const last = new Date(Date.UTC(y, m, 0)).getUTCDate()
+  const start =
+    Date.UTC(
+      y,
+      m - 1,
+      Math.min(wall.getUTCDate(), last),
+      wall.getUTCHours(),
+      wall.getUTCMinutes(),
+      wall.getUTCSeconds(),
+      wall.getUTCMilliseconds(),
+    ) - off
+  const span = Math.round((at - start) / 1000)
+  return span > 0 ? { startsAt: new Date(start).toISOString(), span } : null
+}
+// active_wallets holds one batch per grant, with its balance and valid_to,
+// but no pool name. Batches are attributed by matching their balances to
+// the pools' total_balance; a batch with no readable or future valid_to is
+// left out, never given a made-up time.
+const walletBatches = (w, now) => {
+  const d = unwrap(w)
+  const list = (d.active_wallets ?? d.activeWallets)?.wallets
+  if (!Array.isArray(list)) return []
+  const out = []
+  for (const x of list) {
+    const balance = finite(x?.balance)
+    const iso = x?.valid_to ?? x?.validTo
+    const at = instant(iso)
+    if (balance === undefined || balance <= 0 || at === undefined || at <= now) continue
+    out.push({ balance, at, iso })
+  }
+  return out.sort((a, b) => a.at - b.at)
+}
+const WALLET_EPS = 0.005
+const attributeBatches = (pools, batches) => {
+  if (!batches.length) return
+  const total = batches.reduce((s, b) => s + b.balance, 0)
+  if (pools.length === 1) {
+    if (Math.abs(total - pools[0].total) <= WALLET_EPS * Math.max(1, batches.length)) pools[0].batches = batches.slice()
+    return
+  }
+  const wanted = pools.reduce((s, p) => s + p.total, 0)
+  if (Math.abs(total - wanted) > WALLET_EPS * Math.max(1, batches.length)) return
+  const targets = pools.map((pool) => ({ pool, total: pool.total })).sort((a, b) => a.total - b.total)
+  const used = new Array(batches.length).fill(false)
+  const picked = targets.map(() => [])
+  let steps = 0
+  const LIMIT = 20000
+  const dfs = (i) => {
+    if (steps++ > LIMIT) return null
+    if (i === targets.length) return used.every(Boolean) ? picked.map((g) => g.slice()) : null
+    const choose = (start, rem) => {
+      if (steps++ > LIMIT) return null
+      if (Math.abs(rem) <= WALLET_EPS) return dfs(i + 1)
+      if (rem < -WALLET_EPS) return null
+      for (let j = start; j < batches.length; j++) {
+        if (used[j]) continue
+        used[j] = true
+        picked[i].push(batches[j])
+        const got = choose(j + 1, rem - batches[j].balance)
+        if (got) return got
+        picked[i].pop()
+        used[j] = false
+      }
+      return null
+    }
+    return choose(0, targets[i].total)
+  }
+  const groups = dfs(0)
+  if (!groups) return
+  targets.forEach((target, i) => {
+    target.pool.batches = groups[i].sort((a, b) => a.at - b.at)
+  })
+}
+const attributeFallback = (pools, batches) => {
+  const monthly = pools.find((p) => p.id === "monthly")
+  if (!monthly) return
+  // QwenWork gives monthly credits a valid_to at the month's start; use it
+  // only when the pool sums did not reconcile, and say nothing about the
+  // other pools rather than guess their batches.
+  const first = batches.find((b) => monthStart(b.at, b.iso))
+  if (first) monthly.batches = [first]
+}
+const walletWindows = (w, now) => {
+  const d = unwrap(w)
+  const pools = []
+  for (const pool of POOLS) {
+    const p = d[pool.key]
+    const total = p && typeof p === "object" ? finite(p.total_balance ?? p.totalBalance) : undefined
+    if (total !== undefined && total > 0) pools.push({ ...pool, total, batches: [] })
+  }
+  if (!pools.length) return []
+  const batches = walletBatches(w, now)
+  attributeBatches(pools, batches)
+  if (batches.length && pools.length > 1 && pools.some((p) => !p.batches.length)) attributeFallback(pools, batches)
+  return pools.map((pool) => {
+    // A wallet is a reading, not the allowance: aside keeps it out of
+    // routing and account caps while the card still shows it.
+    const win = {
+      name: pool.name,
+      balance: pool.total,
+      unit: "credits",
+      display: `${num(pool.total)} credits`,
+      balanceText: `${num(pool.total)} credits`,
+      aside: true,
+    }
+    const first = pool.batches[0]
+    if (!first) return win
+    const resetsAt = new Date(first.at).toISOString()
+    if (pool.id === "daily") {
+      // A daily grant runs a day, so its window began a day before it ends.
+      return { ...win, resetsAt, span: 86400, startsAt: new Date(first.at - DAY).toISOString() }
+    }
+    if (pool.id === "monthly") {
+      const month = monthWindow(first.at, first.iso)
+      return month ? { ...win, resetsAt, ...month } : { ...win, resetsAt }
+    }
+    // Long-term grants expose only valid_to: show the remaining validity
+    // from this read rather than invent a grant start that was never told.
+    return {
+      ...win,
+      resetsAt,
+      span: Math.max(1, Math.round((first.at - now) / 1000)),
+      startsAt: new Date(now).toISOString(),
+    }
+  })
 }
 const nextLapse = (w, now) => {
   const d = unwrap(w)
@@ -498,30 +657,38 @@ const nextLapse = (w, now) => {
   }
   return at ? { at, left } : null
 }
-const parseAccountContext = (ctx, wallets) => {
+const parseAccountContext = (ctx, wallets, now = Date.now()) => {
   const data = unwrap(ctx)
   const q = data.quota && typeof data.quota === "object" && !Array.isArray(data.quota) ? data.quota : null
   const out = {}
   if (data.plan?.name) out.plan = String(data.plan.name)
   const refresh = data.plan?.next_refresh_date ?? data.plan?.next_due_date
-  if (refresh) out.until = new Date(refresh).toISOString()
+  const refreshAt = instant(refresh)
+  if (refreshAt !== undefined) out.until = new Date(refreshAt).toISOString()
+  const quotaWindow = (used, display) => {
+    const w = { name: "Credits", used, display }
+    if (refreshAt !== undefined) {
+      w.resetsAt = new Date(refreshAt).toISOString()
+      const month = monthWindow(refreshAt, refresh)
+      if (month) Object.assign(w, month)
+    }
+    return w
+  }
   if (q) {
     const total = finite(q.total)
     const remaining = finite(q.remaining)
     const used = finite(q.used) ?? (total !== undefined && remaining !== undefined ? total - remaining : undefined)
     if (total !== undefined && total > 0 && used !== undefined && used >= 0) {
-      out.windows = [
-        { name: "Credits", used: Math.min(100, (100 * used) / total), display: `${num(used)} / ${num(total)} credits` },
-      ]
+      out.windows = [quotaWindow(Math.min(100, (100 * used) / total), `${num(used)} / ${num(total)} credits`)]
     }
     if (remaining !== undefined) {
       const pools = wallets ? walletPools(wallets) : []
       out.balance = `${num(remaining)} credits${pools.length ? ` (${pools.join(" · ")})` : ""}`
       const exceeded =
         q.exceeded === true || q.is_quota_exceeded === true || q.isQuotaExceeded === true || remaining <= 0
-      if (!out.windows && exceeded) out.windows = [{ name: "Credits", used: 100, display: "no credits left" }]
+      if (!out.windows && exceeded) out.windows = [quotaWindow(100, "no credits left")]
       if (!out.windows) {
-        const next = wallets ? nextLapse(wallets, Date.now()) : null
+        const next = wallets ? nextLapse(wallets, now) : null
         out.windows = [
           {
             name: "Credits",
@@ -534,9 +701,12 @@ const parseAccountContext = (ctx, wallets) => {
       }
     }
   }
-  if (!out.windows && out.balance === undefined) out.error = "QwenWork: the account reports no credits"
+  const walletWins = wallets ? walletWindows(wallets, now) : []
+  if (walletWins.length) out.windows = [...(out.windows ?? []), ...walletWins]
+  if (!out.windows?.length && out.balance === undefined) out.error = "QwenWork: the account reports no credits"
   return out
 }
+export const _internal = { parseAccountContext }
 
 // Model catalog, capabilities and context windows.
 const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"]

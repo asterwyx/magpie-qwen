@@ -64,8 +64,28 @@ Plugins → Discover → Unofficial, on GitHub 中。
   并根据模型列表启用图像输入、推理档位和工具调用能力；所有模型都使用
   OpenAI 兼容的 chat completions（`@ai-sdk/openai-compatible`）。
 - 用量卡片读取账号的 `/api/v1/adapter/user/account-context`，展示套餐、
-  剩余额度与已用额度；个人账号还会查询 `/api/v1/adapter/user/wallets`，
-  展示每日、每月和长期额度的余额及最早到期批次。企业账号不查询钱包接口。
+  剩余额度与已用额度。带 `quota.total/used` 的账号会保留 `Credits` 百分比
+  窗口，并在 `plan.next_refresh_date` / `next_due_date` 可解析时补上
+  `resetsAt`；刷新点正好是月初时，再按自然月补 `span` / `startsAt`。
+- 个人账号还会查询 `/api/v1/adapter/user/wallets`，把 `daily_credits`、
+  `monthly_credits`、`longterm_credits` 的余额分别展示为带时间窗口的
+  `balance` 行。企业账号不查询钱包接口。
+- 钱包窗口的时间来自 `active_wallets.wallets[].valid_to`，不额外推测：
+  - `daily`：窗口按 24 小时计（`span: 86400`），`resetsAt` 取该笔额度的
+    `valid_to`，`startsAt` 为到期前 24 小时。
+  - `monthly`：`resetsAt` 取该笔额度的 `valid_to`；只有它落在月初时，
+    才按“到期前一个自然月”给出 `span` / `startsAt`。
+  - `long-term`：上游只给 `valid_to`，没有发放起始时间；因此
+    `startsAt` 取本次读取时刻、`span` 取到实际到期的剩余秒数，不伪造
+    过去的发放时间。
+- 钱包批次不带池名，按各池 `total_balance` 与批次 `balance` 的精确合计
+  归属到 `daily` / `monthly` / `long-term`；合计对不上时，只把月初到期的
+  批次作为 `monthly` 的重置点，其余池不编造时间。`valid_to` 缺失、无法解析、
+  已过期或余额不为正的批次被跳过，对应窗口只显示余额；余额为 0 的池不
+  单独显示。
+- 钱包窗口均带 `aside: true`，只用于展示，不参与 Magpie 的账号可用性判断
+  或路由排序；账号是否耗尽仍由原有 `Credits` /套餐窗口和 `quota.exceeded`
+  语义决定。
 
 ## 范围
 
