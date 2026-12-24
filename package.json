@@ -1,9 +1,12 @@
 {
   "name": "magpie-qwen",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Alibaba QwenWork (千问办公) public cloud subscription provider for Magpie and OpenCode",
   "type": "module",
   "main": "./index.js",
+  "scripts": {
+    "test": "node --test index.test.mjs"
+  },
   "files": [
     "index.js",
     "README.md",
