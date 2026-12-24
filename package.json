@@ -1,0 +1,35 @@
+{
+  "name": "magpie-qwen",
+  "version": "0.1.0",
+  "description": "Alibaba QwenWork (千问办公) public cloud subscription provider for Magpie and OpenCode",
+  "type": "module",
+  "main": "./index.js",
+  "files": [
+    "index.js",
+    "README.md",
+    "LICENSE",
+    "LICENSE-CLIProxyAPI"
+  ],
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "opencode",
+    "opencode-plugin",
+    "qwenwork",
+    "千问办公"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/asterwyx/magpie-qwen.git"
+  },
+  "magpie": {
+    "name": "QwenWork 千问办公",
+    "summary": {
+      "en": "Alibaba QwenWork (千问办公) public cloud subscription in Magpie: device sign-in, live models, credits and usage.",
+      "zh": "在 Magpie 中使用千问办公（QwenWork）国内公有云订阅：设备登录、实时模型、额度与用量。"
+    },
+    "maxConcurrency": 4,
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9IiM1YjQ2YzYiLz48cGF0aCBkPSJNMTYgMjJoMzJNMzIgMTJ2NDBNMTggMzJjNCA1IDYgMTEgNyAxOE00NiAzMmMtNCA1LTYgMTEtNyAxOE0xMiA0Nmg0MCIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjQiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIgZmlsbD0ibm9uZSIvPjwvc3ZnPg=="
+  }
+}
