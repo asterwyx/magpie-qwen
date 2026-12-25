@@ -81,8 +81,14 @@ Plugins → Discover → Unofficial, on GitHub 中。
   以及非 4 位尾号的 `name`），没有昵称时回退到手机号；完整手机号会掩码为
   `138****8000`，真实邮箱（包括出现在 `name` 或昵称字段里的邮箱）一律不
   作为账号名展示，两者都没有时保持为空并交由 Magpie 使用账号默认标签。
-  登录写入的 `cardName`、续期与用量读取保持同一规则，`accountId` 不因昵称
-  变化而改变。
+  登录写入的 `cardName`、续期与用量读取保持同一规则。
+- 账号标识（`accountId`，Magpie 的账号键，也是用量卡片上昵称旁的账号名）
+  不使用邮箱：登录时按「掩码手机号 → 昵称 → 供应商 `uid`」取第一个可展示
+  的非邮箱值，`phone_<uuid>@phone.local` 合成邮箱和真实邮箱都会被跳过。
+  昵称变化不会新建账号：插件实现 `auth.same`，按 `uid` 判断两个登录是否为
+  同一账号，并由 Magpie 沿用旧的 `accountId`。旧版本保存的邮箱型
+  `accountId` 会在下次用量读取、续期或加载登录态时自动迁移为上述非邮箱
+  标识，不需要重新登录。
 - 带 `quota.total/used` 的账号会保留 `Credits` 百分比窗口，并给出
   `used`（已用百分比）、`amount`（已用）、`limit`（总量）、`unit: "credits"`；
   `display` 同时表达总量、剩余与剩余百分比。`plan.next_refresh_date` /
