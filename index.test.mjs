@@ -125,23 +125,27 @@ test("a nickname is the card name, then a phone; a real email is never shown", (
   assert.equal(cardNameOf({}, "phone_abc@phone.local", "8000"), "****8000")
 })
 
-test("an account id prefers a masked phone, then a nickname, then the uid, never an email", () => {
-  assert.equal(accountIdOf({ phoneLabel: "138****8000", cardName: "小千", uid: "u1" }), "138****8000")
-  assert.equal(accountIdOf({ cardName: "小千", uid: "u1" }), "小千")
+test("an account id prefers a masked phone, then the raw uid, never an email", () => {
+  assert.equal(accountIdOf({ phoneLabel: "138****8000", uid: "u1" }), "138****8000")
+  assert.equal(accountIdOf({ phoneLabel: "13800138000", uid: "u1" }), "138****8000")
   assert.equal(accountIdOf({ uid: "u1" }), "u1")
-  assert.equal(accountIdOf({ phoneLabel: "phone_abc@phone.local", cardName: "a@example.com", uid: "u1" }), "u1")
+  assert.equal(accountIdOf({ phoneLabel: "phone_abc@phone.local", uid: "u1" }), "u1")
   assert.equal(accountIdOf({ uid: "u1@example.com" }), "qw-6228d577ed8b")
   assert.doesNotMatch(accountIdOf({ phoneLabel: "13800138000", uid: "u1" }), /@/)
+  assert.equal(accountIdOf({ uid: "user-20260101001" }), "user-20260101001")
+  assert.equal(accountIdOf({ uid: "u_12345678901" }), "u_12345678901")
+  assert.notEqual(accountIdOf({ uid: "user-20260101001" }), accountIdOf({ uid: "user-20260101002" }))
 })
 
 test("a legacy email account id migrates to a non-email one and stays put afterwards", () => {
   const legacy = { accountId: "phone_589bcc70@phone.local", phoneLabel: "138****8000", cardName: "小千", uid: "u1" }
   assert.equal(migratedAccountId(legacy), "138****8000")
-  assert.equal(
-    migratedAccountId({ accountId: "old@example.com", cardName: "小千", uid: "u1" }),
-    "小千",
-  )
+  assert.equal(migratedAccountId({ accountId: "old@example.com", cardName: "小千", uid: "u1" }), "u1")
   assert.equal(migratedAccountId({ accountId: "old@example.com", uid: "u1" }), "u1")
+  assert.equal(
+    migratedAccountId({ accountId: "old@example.com", cardName: "小千", uid: "user-20260101001" }),
+    "user-20260101001",
+  )
   assert.equal(
     migratedAccountId({ ...legacy, accountId: "138****8000", cardName: "新昵称" }),
     "138****8000",
@@ -160,6 +164,7 @@ test("auth.same joins sign-ins by uid and keeps business teams apart", () => {
     sameAccount({ uid: "u1", identity: "biz", teamId: "t1" }, { uid: "u1", identity: "biz", teamId: "t1" }),
     true,
   )
+  assert.equal(sameAccount({ uid: "u1" }, { uid: "u1", identity: "biz", teamId: "t1" }), false)
 })
 
 test("device sign-in sets a non-email account id from user info", async () => {
@@ -192,7 +197,8 @@ test("device sign-in sets a non-email account id from user info", async () => {
     assert.doesNotMatch(phone.accountId, /@/)
 
     const email = await signIn({ id: "u2", nickname: "办公助手", email: "real@example.com" })
-    assert.equal(email.accountId, "办公助手")
+    assert.equal(email.accountId, "u2")
+    assert.equal(email.cardName, "办公助手")
     assert.doesNotMatch(email.accountId, /@/)
 
     const bare = await signIn({ id: "u3", email: "only@example.com" })
@@ -201,6 +207,7 @@ test("device sign-in sets a non-email account id from user info", async () => {
 
     const renamed = await signIn({ id: "u3", nickname: "新名字", email: "only@example.com" })
     assert.equal(renamed.cardName, "新名字")
+    assert.equal(renamed.accountId, "u3")
     assert.equal(sameAccount(bare, renamed), true)
   } finally {
     globalThis.fetch = real
@@ -287,7 +294,55 @@ test("auth.loader migrates a legacy email account id without a network read", as
   }
   await hooks.auth.loader(async () => auth)
   assert.equal(saved.length, 1)
-  assert.equal(saved[0].accountId, "小千")
+  assert.equal(saved[0].accountId, "u1")
+})
+
+test("a real-email account keeps the uid as account id when its nickname changes", async () => {
+  const real = globalThis.fetch
+  globalThis.fetch = async (input) => {
+    const path = new URL(String(input)).pathname
+    if (path.includes("deviceToken/refresh"))
+      return new Response(JSON.stringify({ token: "next", refresh_token: "next-r", expires_in: 3600 }), {
+        status: 200,
+      })
+    if (path.includes("account-context"))
+      return new Response(
+        JSON.stringify({
+          data: { user: { is_biz: false, nickname: "大千", email: "real@example.com" } },
+        }),
+        { status: 200 },
+      )
+    return new Response("", { status: 404 })
+  }
+  try {
+    const hooks = await QwenWorkAuthPlugin()
+    const base = {
+      type: "oauth",
+      access: "old",
+      refresh: "old-r",
+      deviceToken: "old",
+      deviceRefresh: "old-r",
+      expires: Date.now() + 60_000,
+      uid: "u2",
+      accountId: "u2",
+      cardName: "小千",
+      email: "real@example.com",
+    }
+    const fields = await hooks.auth.refresh(base)
+    assert.equal(fields.cardName, "大千")
+    assert.equal(fields.accountId, undefined)
+
+    const migrated = await hooks.auth.refresh({
+      ...base,
+      accountId: "old@example.com",
+      refresh: "old-r-2",
+      deviceRefresh: "old-r-2",
+    })
+    assert.equal(migrated.cardName, "大千")
+    assert.equal(migrated.accountId, "u2")
+  } finally {
+    globalThis.fetch = real
+  }
 })
 
 test("auth.refresh migrates a legacy email account id and keeps a stable one", async () => {

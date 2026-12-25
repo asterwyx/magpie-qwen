@@ -326,7 +326,7 @@ async function deviceSignIn() {
         refresh: dt.refresh_token ?? "",
         expires: deviceExpiry(dt),
         deviceChat: true,
-        accountId: accountIdOf({ phoneLabel, cardName, uid }),
+        accountId: accountIdOf({ phoneLabel, uid }) || uid,
         phoneLabel,
         cardName,
         uid,
@@ -464,8 +464,7 @@ function cardNameOf(user, email, name) {
 
 function accountIdShown(value) {
   const s = typeof value === "string" ? value.trim() : ""
-  if (!s || s.includes("@")) return ""
-  return maskPhone(s) || s
+  return s && !s.includes("@") ? s : ""
 }
 
 function looksLikeEmail(value) {
@@ -473,12 +472,10 @@ function looksLikeEmail(value) {
   return s.includes("@")
 }
 
-/** The non-email account id: masked phone, else nickname, else the vendor uid. */
-function accountIdOf({ phoneLabel, cardName, uid } = {}) {
+/** The non-email account id: masked phone, else the vendor uid. */
+function accountIdOf({ phoneLabel, uid } = {}) {
   const phone = accountIdShown(phoneLabel)
-  if (phone) return phone
-  const nick = accountIdShown(cardName)
-  if (nick) return nick
+  if (phone) return maskPhone(phone) || phone
   const id = accountIdShown(uid)
   if (id) return id
   if (typeof uid === "string" && looksLikeEmail(uid)) {
@@ -493,7 +490,6 @@ function migratedAccountId(cred, fresh = {}) {
   if (current && !looksLikeEmail(current)) return current
   const next = accountIdOf({
     phoneLabel: fresh.phoneLabel || cred?.phoneLabel,
-    cardName: fresh.cardName || cred?.cardName,
     uid: cred?.uid,
   })
   return next || current
@@ -504,11 +500,15 @@ function sameAccount(a, b) {
   const other = typeof b?.uid === "string" ? b.uid.trim() : ""
   if (!one || !other) return undefined
   if (one !== other) return false
-  const team = (x) =>
-    x?.identity === "biz" && typeof x?.teamId === "string" && x.teamId.trim() ? x.teamId.trim() : ""
-  const left = team(a)
-  const right = team(b)
-  return left && right ? left === right : true
+  const scope = (x) => {
+    const team = typeof x?.teamId === "string" ? x.teamId.trim() : ""
+    if (x?.identity === "biz" || team) return team || "biz"
+    return ""
+  }
+  const left = scope(a)
+  const right = scope(b)
+  if (!left && !right) return true
+  return !!left && left === right
 }
 
 function changed(a, b) {
