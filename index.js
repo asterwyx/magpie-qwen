@@ -395,6 +395,8 @@ async function refreshDevice(refresh, a = {}) {
   }
 }
 const PHONE_EMAIL = /^phone_[0-9a-f-]+@phone\.local$/i
+const PHONE_LOCAL = /@phone\.local$/i
+const EMAIL_LIKE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 /** A phone number as the cards show it: `0086-…`/`+86 …`/bare → `138****8000`. */
 
@@ -434,14 +436,22 @@ function phoneLabelOf(user, email, name) {
   return ""
 }
 
+function shownNameOf(value) {
+  const s = typeof value === "string" ? value.trim() : ""
+  if (!s || EMAIL_LIKE.test(s) || PHONE_LOCAL.test(s)) return ""
+  return maskPhone(s) || s
+}
+
 function nicknameOf(user, name) {
   for (const key of ["nickname", "nick_name", "nickName", "display_name", "displayName"]) {
-    const v = user?.[key]
-    if (typeof v === "string" && v.trim()) return v.trim()
+    const s = shownNameOf(user?.[key])
+    if (s) return s
   }
   for (const v of [user?.name, name]) {
-    const s = typeof v === "string" ? v.trim() : ""
-    if (s && !/^\d{4}$/.test(s)) return s
+    const raw = typeof v === "string" ? v.trim() : ""
+    if (!raw || /^\d{4}$/.test(raw)) continue
+    const s = shownNameOf(raw)
+    if (s) return s
   }
   return ""
 }
@@ -449,8 +459,6 @@ function nicknameOf(user, name) {
 function cardNameOf(user, email, name) {
   return nicknameOf(user, name) || phoneLabelOf(user, email, name)
 }
-
-const EMAIL_LIKE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 function changed(a, b) {
   const out = {}
@@ -2719,9 +2727,7 @@ export async function QwenWorkAuthPlugin({ client } = {}) {
       let wallets
       const ctxUser = (env?.data ?? env)?.user
       const storedName = typeof cred?.cardName === "string" ? cred.cardName.trim() : ""
-      const cardName =
-        (ctxUser && cardNameOf(ctxUser, ctxUser.email, ctxUser.name)) ||
-        (storedName && !EMAIL_LIKE.test(storedName) ? storedName : "")
+      const cardName = ctxUser ? cardNameOf(ctxUser, ctxUser.email, ctxUser.name) : shownNameOf(storedName)
       const who = cardName ? { user: cardName } : {}
       if (ctxUser?.is_biz !== true && ctxUser?.isBiz !== true) {
         try {

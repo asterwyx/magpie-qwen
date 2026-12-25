@@ -78,10 +78,11 @@ Plugins → Discover → Unofficial, on GitHub 中。
 - 用量卡片读取账号的 `/api/v1/adapter/user/account-context`，展示套餐、
   剩余额度与已用额度。卡片账号名优先使用 `account-context` 的 `user` 昵称
   （`nickname`、`nick_name`、`nickName`、`display_name`、`displayName`，
-  以及非 4 位尾号的 `name`），没有昵称时回退到手机号；真实邮箱不再作为
-  账号名展示，两者都没有时保持为空并交由 Magpie 使用账号默认标签。登录
-  写入的 `cardName`、续期与用量读取保持同一规则，`accountId` 不因昵称变化
-  而改变。
+  以及非 4 位尾号的 `name`），没有昵称时回退到手机号；完整手机号会掩码为
+  `138****8000`，真实邮箱（包括出现在 `name` 或昵称字段里的邮箱）一律不
+  作为账号名展示，两者都没有时保持为空并交由 Magpie 使用账号默认标签。
+  登录写入的 `cardName`、续期与用量读取保持同一规则，`accountId` 不因昵称
+  变化而改变。
 - 带 `quota.total/used` 的账号会保留 `Credits` 百分比窗口，并给出
   `used`（已用百分比）、`amount`（已用）、`limit`（总量）、`unit: "credits"`；
   `display` 同时表达总量、剩余与剩余百分比。`plan.next_refresh_date` /

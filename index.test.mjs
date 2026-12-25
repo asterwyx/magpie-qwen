@@ -95,11 +95,16 @@ test("a nickname is the card name, then a phone; a real email is never shown", (
   assert.equal(cardNameOf({ name: "真实姓名" }, "phone_abc@phone.local", "真实姓名"), "真实姓名")
   assert.equal(cardNameOf({ name: "真实姓名" }, "a@example.com", "真实姓名"), "真实姓名")
   assert.equal(cardNameOf({}, "a@example.com", ""), "")
+  assert.equal(cardNameOf({}, "old@example.com", "old@example.com"), "")
+  assert.equal(cardNameOf({ name: "old@example.com" }, "old@example.com", "old@example.com"), "")
+  assert.equal(cardNameOf({ nickname: "old@example.com" }, "old@example.com", ""), "")
   assert.equal(
     cardNameOf({ security_mobile: "13800138000" }, "phone_abc@phone.local", "8000"),
     "138****8000",
   )
   assert.equal(cardNameOf({ security_mobile: "13800138000" }, "a@example.com", ""), "138****8000")
+  assert.equal(cardNameOf({}, "p@phone.local", "13800138000"), "138****8000")
+  assert.equal(cardNameOf({ name: "+86 138 0013 8000" }, "a@example.com", "+86 138 0013 8000"), "138****8000")
   assert.equal(cardNameOf({}, "phone_abc@phone.local", "8000"), "****8000")
 })
 
@@ -441,6 +446,43 @@ test("auth.usage hides a stored email when the account has no nickname or phone"
     assert.equal(out.error, undefined)
     assert.equal(out.user, undefined)
     assert.equal(out.windows[0].balance, 12)
+  } finally {
+    globalThis.fetch = real
+  }
+})
+
+test("auth.usage omits the account name when user.name is a real email", async () => {
+  const real = globalThis.fetch
+  globalThis.fetch = async (input) => {
+    const path = new URL(String(input)).pathname
+    if (path.includes("account-context"))
+      return new Response(
+        JSON.stringify({
+          data: {
+            plan: { name: "Pro" },
+            user: { is_biz: false, email: "old@example.com", name: "old@example.com" },
+            quota: { total: null, used: null, remaining: 15, exceeded: false },
+          },
+        }),
+        { status: 200 },
+      )
+    return new Response("", { status: 404 })
+  }
+  try {
+    const auth = {
+      type: "oauth",
+      access: "a",
+      refresh: "r",
+      expires: Date.now() + 3_600_000,
+      uid: "u1",
+      cardName: "****8000",
+    }
+    const hooks = await QwenWorkAuthPlugin({ client: { auth: { set: async () => {} } } })
+    const out = await hooks.auth.usage(async () => auth)
+    assert.equal(out.error, undefined)
+    assert.equal(out.user, undefined)
+    assert.doesNotMatch(JSON.stringify(out), /old@example\.com/)
+    assert.equal(out.windows[0].balance, 15)
   } finally {
     globalThis.fetch = real
   }
