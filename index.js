@@ -395,6 +395,8 @@ async function refreshDevice(refresh, a = {}) {
   }
 }
 const PHONE_EMAIL = /^phone_[0-9a-f-]+@phone\.local$/i
+const PHONE_LOCAL = /@phone\.local$/i
+const EMAIL_LIKE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 /** A phone number as the cards show it: `0086-…`/`+86 …`/bare → `138****8000`. */
 
@@ -422,14 +424,6 @@ async function refreshedNames(cred) {
   }
 }
 
-/** The account's own email, when it is a real one (a synthetic phone email is not). */
-
-function realEmailOf(email) {
-  const e = String(email ?? "").trim()
-  if (!e || PHONE_EMAIL.test(e)) return ""
-  return e
-}
-
 /** The phone-derived part of a card's name, or "" when the account has none. */
 
 function phoneLabelOf(user, email, name) {
@@ -442,8 +436,28 @@ function phoneLabelOf(user, email, name) {
   return ""
 }
 
+function shownNameOf(value) {
+  const s = typeof value === "string" ? value.trim() : ""
+  if (!s || EMAIL_LIKE.test(s) || PHONE_LOCAL.test(s)) return ""
+  return maskPhone(s) || s
+}
+
+function nicknameOf(user, name) {
+  for (const key of ["nickname", "nick_name", "nickName", "display_name", "displayName"]) {
+    const s = shownNameOf(user?.[key])
+    if (s) return s
+  }
+  for (const v of [user?.name, name]) {
+    const raw = typeof v === "string" ? v.trim() : ""
+    if (!raw || /^\d{4}$/.test(raw)) continue
+    const s = shownNameOf(raw)
+    if (s) return s
+  }
+  return ""
+}
+
 function cardNameOf(user, email, name) {
-  return realEmailOf(email) || phoneLabelOf(user, email, name)
+  return nicknameOf(user, name) || phoneLabelOf(user, email, name)
 }
 
 function changed(a, b) {
@@ -668,8 +682,8 @@ const parseAccountContext = (ctx, wallets, now = Date.now()) => {
   const refresh = data.plan?.next_refresh_date ?? data.plan?.next_due_date
   const refreshAt = instant(refresh)
   if (refreshAt !== undefined) out.until = new Date(refreshAt).toISOString()
-  const quotaWindow = (used, display) => {
-    const w = { name: "Credits", used, display }
+  const quotaWindow = (used, display, extra = {}) => {
+    const w = { name: "Credits", used, display, ...extra }
     if (refreshAt !== undefined) {
       w.resetsAt = new Date(refreshAt).toISOString()
       const month = monthWindow(refreshAt, refresh)
@@ -682,7 +696,15 @@ const parseAccountContext = (ctx, wallets, now = Date.now()) => {
     const remaining = finite(q.remaining)
     const used = finite(q.used) ?? (total !== undefined && remaining !== undefined ? total - remaining : undefined)
     if (total !== undefined && total > 0 && used !== undefined && used >= 0) {
-      out.windows = [quotaWindow(Math.min(100, (100 * used) / total), `${num(used)} / ${num(total)} credits`)]
+      const left = remaining ?? Math.max(0, total - used)
+      const leftPct = Math.min(100, Math.max(0, (100 * left) / total))
+      out.windows = [
+        quotaWindow(
+          Math.min(100, (100 * used) / total),
+          `used ${num(used)} / total ${num(total)} credits · remaining ${num(left)} (${num(leftPct)}%)`,
+          { amount: used, limit: total, unit: "credits" },
+        ),
+      ]
     }
     if (remaining !== undefined) {
       const pools = wallets ? walletPools(wallets) : []
@@ -709,7 +731,7 @@ const parseAccountContext = (ctx, wallets, now = Date.now()) => {
   if (!out.windows?.length && out.balance === undefined) out.error = `${site.name}: the account reports no credits`
   return out
 }
-export const _internal = { parseAccountContext, runtimeModel }
+export const _internal = { parseAccountContext, cardNameOf, runtimeModel }
 
 // Model catalog, capabilities and context windows.
 const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"]
@@ -2684,7 +2706,6 @@ export async function QwenWorkAuthPlugin({ client } = {}) {
     try {
       const cred = await fresh(getAuth)
       if (renewed(cred)) signIn = "renewed"
-      const who = cred?.cardName ? { user: cred.cardName } : {}
       const read = async (token, path = site.usagePath) => {
         const res = await fetch(`${site.api}${path}`, {
           headers: { Accept: "application/json", ...qwenworkClientHeaders(), Authorization: `Bearer ${token}` },
@@ -2705,6 +2726,9 @@ export async function QwenWorkAuthPlugin({ client } = {}) {
       }
       let wallets
       const ctxUser = (env?.data ?? env)?.user
+      const storedName = typeof cred?.cardName === "string" ? cred.cardName.trim() : ""
+      const cardName = ctxUser ? cardNameOf(ctxUser, ctxUser.email, ctxUser.name) : shownNameOf(storedName)
+      const who = cardName ? { user: cardName } : {}
       if (ctxUser?.is_biz !== true && ctxUser?.isBiz !== true) {
         try {
           wallets = await read(token, site.walletsPath)
