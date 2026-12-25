@@ -96,6 +96,8 @@ Plugins → Discover → Unofficial, on GitHub 中。
 - 个人账号还会查询 `/api/v1/adapter/user/wallets`，把 `daily_credits`、
   `monthly_credits`、`longterm_credits` 的余额分别展示为带时间窗口的
   `balance` 行。企业账号不查询钱包接口。
+- 用量返回只通过 `windows` 展示数据，不再设置顶层 `balance` 字段，
+  卡片底部不会多出一行重复的余额。
 - 钱包窗口的时间来自 `active_wallets.wallets[].valid_to`，不额外推测：
   - `daily`：窗口按 24 小时计（`span: 86400`），`resetsAt` 取该笔额度的
     `valid_to`，`startsAt` 为到期前 24 小时。

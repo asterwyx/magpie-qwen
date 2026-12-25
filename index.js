@@ -487,16 +487,6 @@ const POOLS = [
   { key: "monthly_credits", id: "monthly", name: "Monthly credits" },
   { key: "longterm_credits", id: "long-term", name: "Long-term credits" },
 ]
-const walletPools = (w) => {
-  const d = unwrap(w)
-  const out = []
-  for (const { key, id } of POOLS) {
-    const p = d[key]
-    const b = p && typeof p === "object" ? finite(p.total_balance ?? p.totalBalance) : undefined
-    if (b !== undefined && b > 0) out.push(`${id} ${num(b)}`)
-  }
-  return out
-}
 const instant = (v) => {
   if (typeof v === "number" && Number.isFinite(v)) return v < 1e11 ? v * 1000 : v
   if (typeof v === "string" && v.trim()) {
@@ -707,8 +697,6 @@ const parseAccountContext = (ctx, wallets, now = Date.now()) => {
       ]
     }
     if (remaining !== undefined) {
-      const pools = wallets ? walletPools(wallets) : []
-      out.balance = `${num(remaining)} credits${pools.length ? ` (${pools.join(" · ")})` : ""}`
       const exceeded =
         q.exceeded === true || q.is_quota_exceeded === true || q.isQuotaExceeded === true || remaining <= 0
       if (!out.windows && exceeded) out.windows = [quotaWindow(100, "no credits left")]
@@ -728,7 +716,7 @@ const parseAccountContext = (ctx, wallets, now = Date.now()) => {
   }
   const walletWins = wallets ? walletWindows(wallets, now) : []
   if (walletWins.length) out.windows = [...(out.windows ?? []), ...walletWins]
-  if (!out.windows?.length && out.balance === undefined) out.error = `${site.name}: the account reports no credits`
+  if (!out.windows?.length) out.error = `${site.name}: the account reports no credits`
   return out
 }
 export const _internal = { parseAccountContext, cardNameOf, runtimeModel }
