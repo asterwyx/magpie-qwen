@@ -318,15 +318,17 @@ async function deviceSignIn() {
         }
       } catch {}
       if (!String(uid ?? "").trim()) throw new Error(`${site.name}: the sign-in named no user`)
+      const phoneLabel = phoneLabelOf(user, email, name)
+      const cardName = cardNameOf(user, email, name)
       return {
         type: "success",
         access: dt.token,
         refresh: dt.refresh_token ?? "",
         expires: deviceExpiry(dt),
         deviceChat: true,
-        accountId: email || uid,
-        phoneLabel: phoneLabelOf(user, email, name),
-        cardName: cardNameOf(user, email, name),
+        accountId: accountIdOf({ phoneLabel, uid }) || uid,
+        phoneLabel,
+        cardName,
         uid,
         email,
         name: name || dt.user_name || "",
@@ -458,6 +460,55 @@ function nicknameOf(user, name) {
 
 function cardNameOf(user, email, name) {
   return nicknameOf(user, name) || phoneLabelOf(user, email, name)
+}
+
+function accountIdShown(value) {
+  const s = typeof value === "string" ? value.trim() : ""
+  return s && !s.includes("@") ? s : ""
+}
+
+function looksLikeEmail(value) {
+  const s = typeof value === "string" ? value.trim() : ""
+  return s.includes("@")
+}
+
+/** The non-email account id: masked phone, else the vendor uid. */
+function accountIdOf({ phoneLabel, uid } = {}) {
+  const phone = accountIdShown(phoneLabel)
+  if (phone) return maskPhone(phone) || phone
+  const id = accountIdShown(uid)
+  if (id) return id
+  if (typeof uid === "string" && looksLikeEmail(uid)) {
+    return `qw-${createHash("sha256").update(uid.trim()).digest("hex").slice(0, 12)}`
+  }
+  return ""
+}
+
+/** Replaces a legacy email accountId with the stable non-email one. */
+function migratedAccountId(cred, fresh = {}) {
+  const current = typeof cred?.accountId === "string" ? cred.accountId.trim() : ""
+  if (current && !looksLikeEmail(current)) return current
+  const next = accountIdOf({
+    phoneLabel: fresh.phoneLabel || cred?.phoneLabel,
+    uid: cred?.uid,
+  })
+  return next || current
+}
+
+function sameAccount(a, b) {
+  const one = typeof a?.uid === "string" ? a.uid.trim() : ""
+  const other = typeof b?.uid === "string" ? b.uid.trim() : ""
+  if (!one || !other) return undefined
+  if (one !== other) return false
+  const scope = (x) => {
+    const team = typeof x?.teamId === "string" ? x.teamId.trim() : ""
+    if (x?.identity === "biz" || team) return team || "biz"
+    return ""
+  }
+  const left = scope(a)
+  const right = scope(b)
+  if (!left && !right) return true
+  return !!left && left === right
 }
 
 function changed(a, b) {
@@ -719,7 +770,7 @@ const parseAccountContext = (ctx, wallets, now = Date.now()) => {
   if (!out.windows?.length) out.error = `${site.name}: the account reports no credits`
   return out
 }
-export const _internal = { parseAccountContext, cardNameOf, runtimeModel }
+export const _internal = { parseAccountContext, cardNameOf, accountIdOf, migratedAccountId, sameAccount, runtimeModel }
 
 // Model catalog, capabilities and context windows.
 const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"]
@@ -2543,6 +2594,8 @@ export async function QwenWorkAuthPlugin({ client } = {}) {
       const info = await refreshedNames({ ...a, ...pair })
       if (info.phoneLabel) pair.phoneLabel = info.phoneLabel
       if (info.cardName) pair.cardName = info.cardName
+      const accountId = migratedAccountId(a, info)
+      if (accountId && accountId !== a.accountId) pair.accountId = accountId
     }
     return spend(a.refresh, pair)
   }
@@ -2593,6 +2646,15 @@ export async function QwenWorkAuthPlugin({ client } = {}) {
     return stored
   }
 
+  const migrate = async (cred) => {
+    if (cred?.type !== "oauth") return cred
+    const accountId = migratedAccountId(cred)
+    if (!accountId || accountId === cred.accountId) return cred
+    const next = { ...cred, accountId }
+    await save(next)
+    return next
+  }
+
   const theirs = (getAuth, e, a, stored) =>
     e?.expired
       ? storedNewer(getAuth, (n) => !!n.refresh && n.refresh !== a.refresh && n.refresh !== stored.refresh)
@@ -2610,9 +2672,15 @@ export async function QwenWorkAuthPlugin({ client } = {}) {
   const freshIn = async (stored, getAuth, live, again = 0, peek = false, held) => {
     if (stored?.type !== "oauth" || !stored.access || !stored.uid) throw new SignInGone(`${site.name}: not signed in`)
     stored = heldNewer(stored, held)
-    const a = latest(await withUnsaved(stored, live))
+    const current = latest(await withUnsaved(stored, live))
+    if (peek) {
+      const accountId = migratedAccountId(current)
+      if (accountId && accountId !== current.accountId) return undefined
+      if (current.expires - Date.now() > REFRESH_LEAD) return current
+      return undefined
+    }
+    const a = await migrate(current)
     if (a.expires - Date.now() > REFRESH_LEAD) return a
-    if (peek) return undefined
     let got
     try {
       got = await renew(a)
@@ -2933,13 +3001,19 @@ export async function QwenWorkAuthPlugin({ client } = {}) {
       provider: ID,
       refreshLead: RENEW_LEAD,
       rotating: true,
+      same: sameAccount,
       async refresh(auth) {
         if (auth?.type !== "oauth" || !auth.access || !auth.uid || !String(auth.refresh ?? "").trim()) return undefined
         const out = await locked(
           () => auth,
           async () => {
             const a = latest(await withUnsaved(auth, false))
-            if (a.access !== auth.access && a.expires - Date.now() > RENEW_LEAD) return changed(auth, a)
+            if (a.access !== auth.access && a.expires - Date.now() > RENEW_LEAD) {
+              const fields = changed(auth, a)
+              const accountId = migratedAccountId(a)
+              if (accountId && accountId !== auth.accountId) fields.accountId = accountId
+              return fields
+            }
             let got
             try {
               got = await renew(a, true)
@@ -2950,6 +3024,7 @@ export async function QwenWorkAuthPlugin({ client } = {}) {
             const fields = changed(auth, { ...a, ...got })
             if (got.phoneLabel) fields.phoneLabel = got.phoneLabel
             if (got.cardName) fields.cardName = got.cardName
+            if (got.accountId && got.accountId !== auth.accountId) fields.accountId = got.accountId
             return fields
           },
         )
@@ -2958,8 +3033,10 @@ export async function QwenWorkAuthPlugin({ client } = {}) {
         return out
       },
       async loader(getAuth) {
-        const a = await getAuth()
+        let a = await getAuth()
         if (a?.type !== "oauth") return {}
+        const accountId = migratedAccountId(a)
+        if (accountId && accountId !== a.accountId) a = await inLock((held) => migrate(held?.type === "oauth" ? held : a))
         return {
           baseURL: site.api,
           apiKey: "qoder",

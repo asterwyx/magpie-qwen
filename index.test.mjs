@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { QwenWorkAuthPlugin, _internal } from "./index.js"
 
-const { parseAccountContext, cardNameOf, runtimeModel } = _internal
+const { parseAccountContext, cardNameOf, accountIdOf, migratedAccountId, sameAccount, runtimeModel } = _internal
 const PROVIDER_ID = "qwenwork-magpie"
 const LEGACY_PROVIDER_ID = "qwenwork"
 const NOW = Date.parse("2026-12-24T09:00:00Z")
@@ -123,6 +123,278 @@ test("a nickname is the card name, then a phone; a real email is never shown", (
   assert.equal(cardNameOf({}, "p@phone.local", "13800138000"), "138****8000")
   assert.equal(cardNameOf({ name: "+86 138 0013 8000" }, "a@example.com", "+86 138 0013 8000"), "138****8000")
   assert.equal(cardNameOf({}, "phone_abc@phone.local", "8000"), "****8000")
+})
+
+test("an account id prefers a masked phone, then the raw uid, never an email", () => {
+  assert.equal(accountIdOf({ phoneLabel: "138****8000", uid: "u1" }), "138****8000")
+  assert.equal(accountIdOf({ phoneLabel: "13800138000", uid: "u1" }), "138****8000")
+  assert.equal(accountIdOf({ uid: "u1" }), "u1")
+  assert.equal(accountIdOf({ phoneLabel: "phone_abc@phone.local", uid: "u1" }), "u1")
+  assert.equal(accountIdOf({ uid: "u1@example.com" }), "qw-6228d577ed8b")
+  assert.doesNotMatch(accountIdOf({ phoneLabel: "13800138000", uid: "u1" }), /@/)
+  assert.equal(accountIdOf({ uid: "user-20260101001" }), "user-20260101001")
+  assert.equal(accountIdOf({ uid: "u_12345678901" }), "u_12345678901")
+  assert.notEqual(accountIdOf({ uid: "user-20260101001" }), accountIdOf({ uid: "user-20260101002" }))
+})
+
+test("a legacy email account id migrates to a non-email one and stays put afterwards", () => {
+  const legacy = { accountId: "phone_589bcc70@phone.local", phoneLabel: "138****8000", cardName: "小千", uid: "u1" }
+  assert.equal(migratedAccountId(legacy), "138****8000")
+  assert.equal(migratedAccountId({ accountId: "old@example.com", cardName: "小千", uid: "u1" }), "u1")
+  assert.equal(migratedAccountId({ accountId: "old@example.com", uid: "u1" }), "u1")
+  assert.equal(
+    migratedAccountId({ accountId: "old@example.com", cardName: "小千", uid: "user-20260101001" }),
+    "user-20260101001",
+  )
+  assert.equal(
+    migratedAccountId({ ...legacy, accountId: "138****8000", cardName: "新昵称" }),
+    "138****8000",
+  )
+})
+
+test("auth.same joins sign-ins by uid and keeps business teams apart", () => {
+  assert.equal(sameAccount({ uid: "u1", accountId: "旧昵称" }, { uid: "u1", accountId: "新昵称" }), true)
+  assert.equal(sameAccount({ uid: "u1", accountId: "小千" }, { uid: "u2", accountId: "小千" }), false)
+  assert.equal(sameAccount({ accountId: "小千" }, { uid: "u1" }), undefined)
+  assert.equal(
+    sameAccount({ uid: "u1", identity: "biz", teamId: "t1" }, { uid: "u1", identity: "biz", teamId: "t2" }),
+    false,
+  )
+  assert.equal(
+    sameAccount({ uid: "u1", identity: "biz", teamId: "t1" }, { uid: "u1", identity: "biz", teamId: "t1" }),
+    true,
+  )
+  assert.equal(sameAccount({ uid: "u1" }, { uid: "u1", identity: "biz", teamId: "t1" }), false)
+})
+
+test("device sign-in sets a non-email account id from user info", async () => {
+  const real = globalThis.fetch
+  const signIn = async (user) => {
+    globalThis.fetch = async (input) => {
+      const path = new URL(String(input)).pathname
+      if (path.includes("deviceToken/poll"))
+        return new Response(JSON.stringify({ token: "a", refresh_token: "r", user_id: user.id }), { status: 200 })
+      if (path.includes("account-context")) return new Response(JSON.stringify({ data: { user } }), { status: 200 })
+      return new Response("", { status: 404 })
+    }
+    const hooks = await QwenWorkAuthPlugin()
+    assert.equal(typeof hooks.auth.same, "function")
+    const method = hooks.auth.methods[0]
+    const started = await method.authorize()
+    return started.callback()
+  }
+  try {
+    const phone = await signIn({
+      id: "u1",
+      nickname: "小千",
+      security_mobile: "13800138000",
+      email: "phone_589bcc70@phone.local",
+      name: "8000",
+    })
+    assert.equal(phone.accountId, "138****8000")
+    assert.equal(phone.phoneLabel, "138****8000")
+    assert.equal(phone.cardName, "小千")
+    assert.doesNotMatch(phone.accountId, /@/)
+
+    const email = await signIn({ id: "u2", nickname: "办公助手", email: "real@example.com" })
+    assert.equal(email.accountId, "u2")
+    assert.equal(email.cardName, "办公助手")
+    assert.doesNotMatch(email.accountId, /@/)
+
+    const bare = await signIn({ id: "u3", email: "only@example.com" })
+    assert.equal(bare.accountId, "u3")
+    assert.equal(bare.cardName, "")
+
+    const renamed = await signIn({ id: "u3", nickname: "新名字", email: "only@example.com" })
+    assert.equal(renamed.cardName, "新名字")
+    assert.equal(renamed.accountId, "u3")
+    assert.equal(sameAccount(bare, renamed), true)
+  } finally {
+    globalThis.fetch = real
+  }
+})
+
+test("auth.usage migrates a legacy email account id and keeps the nickname on the card", async () => {
+  const real = globalThis.fetch
+  globalThis.fetch = async (input) => {
+    const path = new URL(String(input)).pathname
+    if (path.includes("account-context"))
+      return new Response(
+        JSON.stringify({
+          data: {
+            plan: { name: "Pro" },
+            user: {
+              is_biz: false,
+              nickname: "新昵称",
+              security_mobile: "13800138000",
+              email: "phone_589bcc70@phone.local",
+            },
+            quota: { total: null, used: null, remaining: 10, exceeded: false },
+          },
+        }),
+        { status: 200 },
+      )
+    return new Response("", { status: 404 })
+  }
+  try {
+    const saved = []
+    const hooks = await QwenWorkAuthPlugin({
+      client: {
+        auth: {
+          set: async ({ body }) => {
+            saved.push(body)
+          },
+        },
+      },
+    })
+    const auth = {
+      type: "oauth",
+      access: "a",
+      refresh: "r",
+      expires: Date.now() + 3_600_000,
+      uid: "u1",
+      accountId: "phone_589bcc70@phone.local",
+      phoneLabel: "138****8000",
+      cardName: "旧昵称",
+      email: "phone_589bcc70@phone.local",
+    }
+    const out = await hooks.auth.usage(async () => auth)
+    assert.equal(out.user, "新昵称")
+    assert.doesNotMatch(JSON.stringify(out), /@/)
+    assert.equal(saved.length, 1)
+    assert.equal(saved[0].accountId, "138****8000")
+
+    const again = await hooks.auth.usage(async () => ({ ...auth, accountId: saved[0].accountId }))
+    assert.equal(again.user, "新昵称")
+    assert.equal(saved.length, 1)
+  } finally {
+    globalThis.fetch = real
+  }
+})
+
+test("auth.loader migrates a legacy email account id without a network read", async () => {
+  const saved = []
+  const hooks = await QwenWorkAuthPlugin({
+    client: {
+      auth: {
+        set: async ({ body }) => {
+          saved.push(body)
+        },
+      },
+    },
+  })
+  const auth = {
+    type: "oauth",
+    access: "a",
+    refresh: "r",
+    expires: Date.now() + 3_600_000,
+    uid: "u1",
+    accountId: "old@example.com",
+    cardName: "小千",
+  }
+  await hooks.auth.loader(async () => auth)
+  assert.equal(saved.length, 1)
+  assert.equal(saved[0].accountId, "u1")
+})
+
+test("a real-email account keeps the uid as account id when its nickname changes", async () => {
+  const real = globalThis.fetch
+  globalThis.fetch = async (input) => {
+    const path = new URL(String(input)).pathname
+    if (path.includes("deviceToken/refresh"))
+      return new Response(JSON.stringify({ token: "next", refresh_token: "next-r", expires_in: 3600 }), {
+        status: 200,
+      })
+    if (path.includes("account-context"))
+      return new Response(
+        JSON.stringify({
+          data: { user: { is_biz: false, nickname: "大千", email: "real@example.com" } },
+        }),
+        { status: 200 },
+      )
+    return new Response("", { status: 404 })
+  }
+  try {
+    const hooks = await QwenWorkAuthPlugin()
+    const base = {
+      type: "oauth",
+      access: "old",
+      refresh: "old-r",
+      deviceToken: "old",
+      deviceRefresh: "old-r",
+      expires: Date.now() + 60_000,
+      uid: "u2",
+      accountId: "u2",
+      cardName: "小千",
+      email: "real@example.com",
+    }
+    const fields = await hooks.auth.refresh(base)
+    assert.equal(fields.cardName, "大千")
+    assert.equal(fields.accountId, undefined)
+
+    const migrated = await hooks.auth.refresh({
+      ...base,
+      accountId: "old@example.com",
+      refresh: "old-r-2",
+      deviceRefresh: "old-r-2",
+    })
+    assert.equal(migrated.cardName, "大千")
+    assert.equal(migrated.accountId, "u2")
+  } finally {
+    globalThis.fetch = real
+  }
+})
+
+test("auth.refresh migrates a legacy email account id and keeps a stable one", async () => {
+  const real = globalThis.fetch
+  globalThis.fetch = async (input) => {
+    const path = new URL(String(input)).pathname
+    if (path.includes("deviceToken/refresh"))
+      return new Response(JSON.stringify({ token: "next", refresh_token: "next-r", expires_in: 3600 }), {
+        status: 200,
+      })
+    if (path.includes("account-context"))
+      return new Response(
+        JSON.stringify({
+          data: {
+            user: {
+              is_biz: false,
+              nickname: "新昵称",
+              security_mobile: "13800138000",
+              email: "phone_589bcc70@phone.local",
+            },
+          },
+        }),
+        { status: 200 },
+      )
+    return new Response("", { status: 404 })
+  }
+  try {
+    const hooks = await QwenWorkAuthPlugin()
+    const base = {
+      type: "oauth",
+      access: "old",
+      refresh: "old-r",
+      deviceToken: "old",
+      deviceRefresh: "old-r",
+      expires: Date.now() + 60_000,
+      uid: "u1",
+      accountId: "phone_589bcc70@phone.local",
+      phoneLabel: "138****8000",
+      cardName: "旧昵称",
+      email: "phone_589bcc70@phone.local",
+    }
+    const fields = await hooks.auth.refresh(base)
+    assert.equal(fields.access, "next")
+    assert.equal(fields.accountId, "138****8000")
+    assert.equal(fields.cardName, "新昵称")
+
+    const stable = await hooks.auth.refresh({ ...base, accountId: "138****8000" })
+    assert.equal(stable.access, "next")
+    assert.equal(stable.accountId, undefined)
+  } finally {
+    globalThis.fetch = real
+  }
 })
 
 test("a refresh that is not a month start keeps only resetsAt", () => {
