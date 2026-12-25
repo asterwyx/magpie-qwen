@@ -74,7 +74,10 @@ const site = {
   clientType: "6",
   businessProduct: "qoder_work",
   id: "qwenwork",
-  name: "QwenWork",
+  // Temporary, distinguishable display name: the upstream
+  // @magpie-community/opencode-qoder-auth plugin also calls its provider
+  // "QwenWork". The ID stays "qwenwork" so stored auth and config still match.
+  name: "QwenWork (magpie-qwen)",
   walletsPath: "/api/v1/adapter/user/wallets",
   api: "https://gateway.qwenwork.cn",
   usagePath: "/api/v1/adapter/user/account-context?include=user,plan,quota",
@@ -369,10 +372,10 @@ async function refreshDevice(refresh, a = {}) {
   try {
     r = await openapi("/api/v1/deviceToken/refresh", { method: "POST", body: deviceRefreshBody(refresh, a) })
   } catch (e) {
-    throw new Error(`QwenWork device token refresh: request failed: ${e?.message ?? e}`)
+    throw new Error(`${site.name} device token refresh: request failed: ${e?.message ?? e}`)
   }
   if (r.status !== 200) {
-    const err = `QwenWork device token refresh: upstream HTTP ${r.status}`
+    const err = `${site.name} device token refresh: upstream HTTP ${r.status}`
     if (r.status === 401 || r.status === 403) {
       throw Object.assign(new SignInGone(`${site.name} sign-in has expired — sign in again (${err})`, true), {
         refused: true,
@@ -382,7 +385,7 @@ async function refreshDevice(refresh, a = {}) {
   }
   const token = r.json?.token || r.json?.device_token || ""
   if (!String(token).trim() || !String(r.json?.refresh_token ?? "").trim())
-    throw new Error("QwenWork device token refresh: incomplete token pair")
+    throw new Error(`${site.name} device token refresh: incomplete token pair`)
   return {
     access: token,
     refresh: r.json.refresh_token,
@@ -451,7 +454,7 @@ function changed(a, b) {
 
 class UsageStatus extends Error {
   constructor(status) {
-    super(`QwenWork usage: upstream HTTP ${status}`)
+    super(`${site.name} usage: upstream HTTP ${status}`)
     this.status = status
   }
 }
@@ -703,7 +706,7 @@ const parseAccountContext = (ctx, wallets, now = Date.now()) => {
   }
   const walletWins = wallets ? walletWindows(wallets, now) : []
   if (walletWins.length) out.windows = [...(out.windows ?? []), ...walletWins]
-  if (!out.windows?.length && out.balance === undefined) out.error = "QwenWork: the account reports no credits"
+  if (!out.windows?.length && out.balance === undefined) out.error = `${site.name}: the account reports no credits`
   return out
 }
 export const _internal = { parseAccountContext }
@@ -1209,7 +1212,7 @@ function modelConfig(m, thinking) {
   const raw = m.config ?? {}
   const key = String(raw.key ?? m.key ?? "").trim()
   if (!key || ["auto", "default"].includes(key) || key !== m.key)
-    throw new Error(`no QwenWork model key for "${m.key ?? ""}"`)
+    throw new Error(`no ${site.name} model key for "${m.key ?? ""}"`)
   const max = Number.isInteger(raw.max_input_tokens) && raw.max_input_tokens > 0 ? raw.max_input_tokens : 200_000
   return {
     key,
@@ -1416,7 +1419,7 @@ function failure(status, text) {
       }
       return {
         status: 429,
-        message: `usage limit reached: ${msg} (QwenWork ${code}: ${j.upstream_code})`,
+        message: `usage limit reached: ${msg} (${site.name} ${code}: ${j.upstream_code})`,
         code: j.upstream_code,
         signIn: "",
       }
@@ -1445,7 +1448,7 @@ function failure(status, text) {
     const what = queue?.isQueued === true ? "queued the request" : "is busy"
     return {
       status: 503,
-      message: `QwenWork ${what}${model}${tier}; try again in ${wait}s`,
+      message: `${site.name} ${what}${model}${tier}; try again in ${wait}s`,
       retryAfter: wait,
       signIn: "",
       queue: queue ?? {},
@@ -1456,18 +1459,18 @@ function failure(status, text) {
   if (code === SENSITIVE || (status === 406 && !/^\d+$/.test(code)))
     return {
       status: 400,
-      message: `${msg} — QwenWork's content safety check refused this conversation (406); sent again with the same history it is refused again, so start a new conversation`,
+      message: `${msg} — ${site.name}'s content safety check refused this conversation (406); sent again with the same history it is refused again, so start a new conversation`,
       signIn: "",
       type: "content_filter",
       code: 406,
     }
   if (REQUEST_CODES.has(code))
-    return { status: 400, message: `QwenWork refused the request (${code}): ${msg}`, signIn: "" }
+    return { status: 400, message: `${site.name} refused the request (${code}): ${msg}`, signIn: "" }
   const range = MAX_TOKENS_RANGE.exec(msg)
   if (range)
     return {
       status: 400,
-      message: `QwenWork refused the request's max_tokens: ${msg}`,
+      message: `${site.name} refused the request's max_tokens: ${msg}`,
       signIn: "",
       maxTokens: Number(range[2]),
     }
@@ -1476,15 +1479,15 @@ function failure(status, text) {
     if (code !== "105" && ALLOWANCE_USED.test(msg))
       return {
         status: 429,
-        message: `usage limit reached: ${msg} (QwenWork said ${status}; the plugin never confirms paying with credits for you)`,
+        message: `usage limit reached: ${msg} (${site.name} said ${status}; the plugin never confirms paying with credits for you)`,
         signIn: "",
       }
-    const said = msg && msg !== STATUS_CODES[status] ? ` (QwenWork said ${status}: ${msg.slice(0, 300)})` : ""
+    const said = msg && msg !== STATUS_CODES[status] ? ` (${site.name} said ${status}: ${msg.slice(0, 300)})` : ""
     return { status: 401, message: "the sign-in lapsed — sign in again" + said, lapsed: true }
   }
   if (status === 429 || msg.toLowerCase().includes("quota")) {
     const raw = String(text ?? "").trim()
-    const seen = `QwenWork replied HTTP ${status}${code ? `, code ${code}` : ""}`
+    const seen = `${site.name} replied HTTP ${status}${code ? `, code ${code}` : ""}`
     const body = raw && raw !== msg ? `: ${raw.slice(0, 400)}` : ""
     return { status: 429, message: `usage limit reached: ${msg} (${seen}${body})` }
   }
@@ -2359,12 +2362,12 @@ async function answer({ it, first }, chat, servedName = chat.model) {
   const id = "chatcmpl-" + hexID()
   const created = Math.floor(Date.now() / 1000)
   if (first.value?.error) return errorResponse(first.value.error)
-  if (first.done) return errorResponse({ status: 502, message: "QwenWork ended without an answer" })
+  if (first.done) return errorResponse({ status: 502, message: `${site.name} ended without an answer` })
   if (chat[FORMAT]) {
     it = formatAnswer(it, first)
     first = await it.next()
     if (first.value?.error) return errorResponse(first.value.error)
-    if (first.done) return errorResponse({ status: 502, message: "QwenWork ended without an answer" })
+    if (first.done) return errorResponse({ status: 502, message: `${site.name} ended without an answer` })
   }
 
   if (!chat.stream) {
@@ -2712,12 +2715,15 @@ export async function QwenWorkAuthPlugin({ client } = {}) {
       return { error: e?.message ?? String(e), signIn: e?.expired ? "expired" : signIn }
     }
   }
-  const signedInError = (e) =>
-    errorResponse({
+  const signedInError = (e) => {
+    const said = String(e?.message ?? e)
+    const prefix = `${site.name}: `
+    return errorResponse({
       status: e instanceof SignInGone ? 401 : 502,
-      message: String(e?.message ?? e).replace(new RegExp(`^${site.name}: `), ""),
+      message: said.startsWith(prefix) ? said.slice(prefix.length) : said,
       signIn: e?.expired ? "expired" : undefined,
     })
+  }
 
   const ask = async (chat, cred, init, named = "", fallback = false, getAuth, asked = {}) => {
     asked.cred = cred
@@ -2866,7 +2872,7 @@ export async function QwenWorkAuthPlugin({ client } = {}) {
           return giveUp(errorResponse(f))
         }
         if (waited >= QUEUE.recoveries) {
-          const again = `QwenWork's queue let it through ${waited} times and queued each resend again; its last status: ${queueSays(ask.last)}`
+          const again = `${site.name}'s queue let it through ${waited} times and queued each resend again; its last status: ${queueSays(ask.last)}`
           queueLog(ask, `the wait ends: ${again}`)
           return giveUp(errorResponse({ ...f, message: `${f.message} (${again})` }))
         }

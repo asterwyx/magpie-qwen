@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { QwenWorkAuthPlugin, _internal } from "./index.js"
 
@@ -220,7 +221,25 @@ test("wallets alone are enough to show usage", () => {
 
 test("no quota and no wallets keeps the existing error", () => {
   const out = parseAccountContext({ data: { plan: { name: "Free" } } }, undefined, NOW)
-  assert.equal(out.error, "QwenWork: the account reports no credits")
+  assert.equal(out.error, "QwenWork (magpie-qwen): the account reports no credits")
+})
+
+test("the provider keeps its id but shows a distinguishable name", async () => {
+  const hooks = await QwenWorkAuthPlugin()
+  assert.equal(hooks.provider.id, "qwenwork")
+  assert.equal(hooks.auth.methods[0].label, "Sign in with QwenWork (magpie-qwen)")
+  const config = {}
+  await hooks.config(config)
+  assert.equal(config.provider.qwenwork.name, "QwenWork (magpie-qwen)")
+})
+
+test("package metadata shows the same temporary name and an official PNG icon", () => {
+  const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"))
+  assert.equal(pkg.magpie.name, "QwenWork (magpie-qwen) 千问办公")
+  assert.match(pkg.magpie.icon, /^data:image\/png;base64,/)
+  const bytes = Buffer.from(pkg.magpie.icon.slice("data:image/png;base64,".length), "base64")
+  assert.ok(bytes.length < 1024 * 1024, "icon stays under Magpie's 1 MB limit")
+  assert.deepEqual([...bytes.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 })
 
 test("auth.usage reads account-context and wallets for a personal account", async () => {

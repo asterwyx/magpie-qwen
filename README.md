@@ -7,6 +7,10 @@
 这是非官方插件，与千问办公或 Magpie 官方无隶属关系。运行时只有单文件
 `index.js`，不引入第三方依赖。
 
+展示名为 **QwenWork (magpie-qwen) 千问办公**，这是便于与同机其他插件并排
+测试的临时名称，不是千问办公或 QwenWork 的官方产品名；提供商 ID 仍为
+`qwenwork`，已有登录态与配置继续有效。
+
 ## 安装
 
 ### GitHub
@@ -38,7 +42,8 @@ Plugins → Discover → Unofficial, on GitHub 中。
 ## 使用
 
 1. 安装插件并重启或重新加载 Magpie。
-2. 在 Plugins 中找到 **QwenWork 千问办公**，点击 **Sign in with QwenWork**。
+2. 在 Plugins 中找到 **QwenWork (magpie-qwen) 千问办公**，点击
+   **Sign in with QwenWork (magpie-qwen)**。
 3. 按打开的浏览器页面登录千问办公账号并授权设备；插件每 2 秒轮询一次，
    最多等待 15 分钟。登录方式为设备登录（PKCE），不提供 PAT，也没有每日签到。
 4. 登录后提供商标识只有 `qwenwork`，可在模型列表中选择账号可用的模型。
@@ -102,3 +107,10 @@ Plugins → Discover → Unofficial, on GitHub 中。
 - 协议与 COSY 签名实现来自 [CLIProxyAPI](https://github.com/ufec/CLIProxyAPI)，
   其 MIT 许可与署名见 `LICENSE-CLIProxyAPI`。
 - `index.js` 头部保留了上述上游版权与 MIT 许可声明。
+- 图标为千问办公官方品牌图标，取自官网 `https://qwenwork.cn/` 的
+  `site.webmanifest`（192×192 PNG，清单地址
+  `https://qwenwork.cn/site.webmanifest`，图片地址
+  `https://img.alicdn.com/imgextra/i3/O1CN01TxNzoS22WgJRIVk6y_!!6000000007128-2-tps-192-192.png`），
+  以 `data:image/png;base64` 内嵌于 `package.json` 的 `magpie.icon`。图标版权
+  归千问办公 / 阿里巴巴所有，仅用于标识本插件所连接的官方服务，不在本仓库
+  MIT 许可范围内。
