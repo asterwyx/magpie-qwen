@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { QwenWorkAuthPlugin, _internal } from "./index.js"
 
-const { parseAccountContext, runtimeModel } = _internal
+const { parseAccountContext, cardNameOf, runtimeModel } = _internal
 const PROVIDER_ID = "qwenwork-magpie"
 const LEGACY_PROVIDER_ID = "qwenwork"
 const NOW = Date.parse("2026-12-24T09:00:00Z")
@@ -32,11 +32,75 @@ test("a quota window gains the plan refresh and a monthly cycle", () => {
   assert.deepEqual(out.windows[0], {
     name: "Credits",
     used: 25,
-    display: "25 / 100 credits",
+    display: "used 25 / total 100 credits · remaining 75 (75%)",
+    amount: 25,
+    limit: 100,
+    unit: "credits",
     resetsAt: "2026-12-31T16:00:00.000Z",
     startsAt: "2026-11-30T16:00:00.000Z",
     span: 31 * DAY,
   })
+})
+
+test("a quota window reports its used amount, total, remaining and share", () => {
+  const out = parseAccountContext(
+    {
+      data: {
+        plan: { name: "Pro", next_due_date: "2027-01-01T00:00:00+08:00" },
+        quota: { total: 1000, used: 400, remaining: 600 },
+      },
+    },
+    undefined,
+    NOW,
+  )
+  assert.equal(out.balance, "600 credits")
+  assert.deepEqual(out.windows[0], {
+    name: "Credits",
+    used: 40,
+    amount: 400,
+    limit: 1000,
+    unit: "credits",
+    display: "used 400 / total 1000 credits · remaining 600 (60%)",
+    resetsAt: "2026-12-31T16:00:00.000Z",
+    startsAt: "2026-11-30T16:00:00.000Z",
+    span: 31 * DAY,
+  })
+})
+
+test("a remaining-only quota shows a balance without a made-up share", () => {
+  const out = parseAccountContext(
+    { data: { plan: { name: "Pro" }, quota: { total: null, used: null, remaining: 2098.6336, exceeded: false } } },
+    undefined,
+    NOW,
+  )
+  assert.equal(out.balance, "2098.63 credits")
+  assert.deepEqual(out.windows[0], {
+    name: "Credits",
+    balance: 2098.6336,
+    unit: "credits",
+    display: "2098.63 credits",
+  })
+  assert.equal(out.windows[0].used, undefined)
+  assert.equal(out.windows[0].amount, undefined)
+  assert.equal(out.windows[0].limit, undefined)
+  assert.doesNotMatch(out.windows[0].display, /%/)
+})
+
+test("a nickname is the card name, then a phone; a real email is never shown", () => {
+  assert.equal(cardNameOf({ nickname: " 小千 " }, "a@example.com", "a"), "小千")
+  assert.equal(cardNameOf({ nick_name: "千问" }, "a@example.com", "a"), "千问")
+  assert.equal(cardNameOf({ nickName: "Qwen" }, "a@example.com", "a"), "Qwen")
+  assert.equal(cardNameOf({ display_name: "办公助手" }, "a@example.com", "a"), "办公助手")
+  assert.equal(cardNameOf({ displayName: "Work" }, "a@example.com", "a"), "Work")
+  assert.equal(cardNameOf({ name: "真实姓名" }, "phone_abc@phone.local", "真实姓名"), "真实姓名")
+  assert.equal(cardNameOf({ name: "真实姓名" }, "a@example.com", "真实姓名"), "真实姓名")
+  assert.equal(cardNameOf({}, "a@example.com", ""), "")
+  assert.equal(
+    cardNameOf({ security_mobile: "13800138000" }, "phone_abc@phone.local", "8000"),
+    "138****8000",
+  )
+  assert.equal(cardNameOf({ security_mobile: "13800138000" }, "a@example.com", ""), "138****8000")
+  assert.equal(cardNameOf({}, "phone_abc@phone.local", "8000"), "****8000")
 })
 
 test("a refresh that is not a month start keeps only resetsAt", () => {
@@ -103,6 +167,10 @@ test("wallets form daily, monthly and long-term balance windows beside the total
   for (const name of ["Daily credits", "Monthly credits", "Long-term credits"]) {
     assert.equal(windowNamed(out, name).aside, true, `${name} is a wallet, not the allowance`)
     assert.equal(windowNamed(out, name).unit, "credits")
+    assert.equal(windowNamed(out, name).used, undefined)
+    assert.equal(windowNamed(out, name).amount, undefined)
+    assert.equal(windowNamed(out, name).limit, undefined)
+    assert.doesNotMatch(windowNamed(out, name).balanceText, /%/)
   }
   assert.equal(windowNamed(out, "Credits").aside, undefined)
 })
@@ -289,7 +357,7 @@ test("auth.usage reads account-context and wallets for a personal account", asyn
         JSON.stringify({
           data: {
             plan: { name: "Pro" },
-            user: { is_biz: false },
+            user: { is_biz: false, nickname: "小千", email: "old@example.com" },
             quota: { total: null, used: null, remaining: 120, exceeded: false },
           },
         }),
@@ -315,11 +383,19 @@ test("auth.usage reads account-context and wallets for a personal account", asyn
     return new Response("", { status: 404 })
   }
   try {
-    const auth = { type: "oauth", access: "a", refresh: "r", expires: Date.now() + 3_600_000, uid: "u1" }
+    const auth = {
+      type: "oauth",
+      access: "a",
+      refresh: "r",
+      expires: Date.now() + 3_600_000,
+      uid: "u1",
+      cardName: "old@example.com",
+    }
     const hooks = await QwenWorkAuthPlugin({ client: { auth: { set: async () => {} } } })
     const out = await hooks.auth.usage(async () => auth)
     assert.equal(out.signIn, "kept")
     assert.equal(out.error, undefined)
+    assert.equal(out.user, "小千")
     assert.deepEqual(
       out.windows.map((w) => [w.name, w.balance, w.aside]),
       [
@@ -329,6 +405,42 @@ test("auth.usage reads account-context and wallets for a personal account", asyn
       ],
     )
     assert.deepEqual(seen, ["/api/v1/adapter/user/account-context", "/api/v1/adapter/user/wallets"])
+  } finally {
+    globalThis.fetch = real
+  }
+})
+
+test("auth.usage hides a stored email when the account has no nickname or phone", async () => {
+  const real = globalThis.fetch
+  globalThis.fetch = async (input) => {
+    const path = new URL(String(input)).pathname
+    if (path.includes("account-context"))
+      return new Response(
+        JSON.stringify({
+          data: {
+            plan: { name: "Pro" },
+            user: { is_biz: false, email: "only@example.com" },
+            quota: { total: null, used: null, remaining: 12, exceeded: false },
+          },
+        }),
+        { status: 200 },
+      )
+    return new Response("", { status: 404 })
+  }
+  try {
+    const auth = {
+      type: "oauth",
+      access: "a",
+      refresh: "r",
+      expires: Date.now() + 3_600_000,
+      uid: "u1",
+      cardName: "only@example.com",
+    }
+    const hooks = await QwenWorkAuthPlugin({ client: { auth: { set: async () => {} } } })
+    const out = await hooks.auth.usage(async () => auth)
+    assert.equal(out.error, undefined)
+    assert.equal(out.user, undefined)
+    assert.equal(out.windows[0].balance, 12)
   } finally {
     globalThis.fetch = real
   }
