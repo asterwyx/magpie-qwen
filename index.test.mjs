@@ -53,7 +53,8 @@ test("a quota window reports its used amount, total, remaining and share", () =>
     undefined,
     NOW,
   )
-  assert.equal(out.balance, "600 credits")
+  assert.equal(Object.hasOwn(out, "balance"), false)
+  assert.equal(out.balance, undefined)
   assert.deepEqual(out.windows[0], {
     name: "Credits",
     used: 40,
@@ -67,13 +68,14 @@ test("a quota window reports its used amount, total, remaining and share", () =>
   })
 })
 
-test("a remaining-only quota shows a balance without a made-up share", () => {
+test("a remaining-only quota shows a remaining window without a made-up share", () => {
   const out = parseAccountContext(
     { data: { plan: { name: "Pro" }, quota: { total: null, used: null, remaining: 2098.6336, exceeded: false } } },
     undefined,
     NOW,
   )
-  assert.equal(out.balance, "2098.63 credits")
+  assert.equal(Object.hasOwn(out, "balance"), false)
+  assert.equal(out.balance, undefined)
   assert.deepEqual(out.windows[0], {
     name: "Credits",
     balance: 2098.6336,
@@ -84,6 +86,21 @@ test("a remaining-only quota shows a balance without a made-up share", () => {
   assert.equal(out.windows[0].amount, undefined)
   assert.equal(out.windows[0].limit, undefined)
   assert.doesNotMatch(out.windows[0].display, /%/)
+})
+
+test("a total/used quota without remaining still reports its window", () => {
+  const out = parseAccountContext(ctx(), undefined, NOW)
+  assert.equal(Object.hasOwn(out, "balance"), false)
+  assert.equal(out.error, undefined)
+  assert.equal(out.windows.length, 1)
+  assert.deepEqual(out.windows[0], {
+    name: "Credits",
+    used: 25,
+    display: "used 25 / total 100 credits · remaining 75 (75%)",
+    amount: 25,
+    limit: 100,
+    unit: "credits",
+  })
 })
 
 test("a nickname is the card name, then a phone; a real email is never shown", () => {
@@ -145,7 +162,8 @@ test("wallets form daily, monthly and long-term balance windows beside the total
     w,
     NOW,
   )
-  assert.equal(out.balance, "150 credits (daily 10 · monthly 100 · long-term 40)")
+  assert.equal(Object.hasOwn(out, "balance"), false)
+  assert.equal(out.balance, undefined)
   assert.deepEqual(
     out.windows.map((x) => x.name),
     ["Credits", "Daily credits", "Monthly credits", "Long-term credits"],
@@ -282,6 +300,7 @@ test("a spent quota keeps the reset it was told", () => {
     startsAt: "2026-11-30T16:00:00.000Z",
     span: 31 * DAY,
   })
+  assert.equal(Object.hasOwn(out, "balance"), false)
 })
 
 test("wallets alone are enough to show usage", () => {
@@ -291,8 +310,26 @@ test("wallets alone are enough to show usage", () => {
     NOW,
   )
   assert.equal(out.error, undefined)
+  assert.equal(Object.hasOwn(out, "balance"), false)
   assert.equal(out.windows.length, 1)
   assert.equal(out.windows[0].name, "Monthly credits")
+})
+
+test("a quota without remaining falls back to wallets or the no-credits error", () => {
+  const quota = { total: null, used: null, remaining: null, exceeded: false }
+  const empty = parseAccountContext({ data: { plan: { name: "Pro" }, quota } }, undefined, NOW)
+  assert.equal(empty.error, "QwenWork: the account reports no credits")
+  assert.equal(empty.windows, undefined)
+  assert.equal(Object.hasOwn(empty, "balance"), false)
+
+  const out = parseAccountContext(
+    { data: { plan: { name: "Pro" }, quota } },
+    wallets({ monthly: 50 }, [{ balance: 50, valid_to: "2027-01-01T00:00:00+08:00" }]),
+    NOW,
+  )
+  assert.equal(out.error, undefined)
+  assert.equal(Object.hasOwn(out, "balance"), false)
+  assert.deepEqual(out.windows.map((w) => w.name), ["Monthly credits"])
 })
 
 test("no quota and no wallets keeps the existing error", () => {
@@ -401,6 +438,7 @@ test("auth.usage reads account-context and wallets for a personal account", asyn
     assert.equal(out.signIn, "kept")
     assert.equal(out.error, undefined)
     assert.equal(out.user, "小千")
+    assert.equal(Object.hasOwn(out, "balance"), false)
     assert.deepEqual(
       out.windows.map((w) => [w.name, w.balance, w.aside]),
       [
@@ -445,6 +483,7 @@ test("auth.usage hides a stored email when the account has no nickname or phone"
     const out = await hooks.auth.usage(async () => auth)
     assert.equal(out.error, undefined)
     assert.equal(out.user, undefined)
+    assert.equal(Object.hasOwn(out, "balance"), false)
     assert.equal(out.windows[0].balance, 12)
   } finally {
     globalThis.fetch = real
@@ -482,7 +521,47 @@ test("auth.usage omits the account name when user.name is a real email", async (
     assert.equal(out.error, undefined)
     assert.equal(out.user, undefined)
     assert.doesNotMatch(JSON.stringify(out), /old@example\.com/)
+    assert.equal(Object.hasOwn(out, "balance"), false)
     assert.equal(out.windows[0].balance, 15)
+  } finally {
+    globalThis.fetch = real
+  }
+})
+
+test("auth.usage returns no top-level balance for a total/used account", async () => {
+  const real = globalThis.fetch
+  globalThis.fetch = async (input) => {
+    const path = new URL(String(input)).pathname
+    if (path.includes("account-context"))
+      return new Response(
+        JSON.stringify({
+          data: {
+            plan: { name: "Pro" },
+            user: { is_biz: false, nickname: "小千" },
+            quota: { total: 100, used: 40, remaining: 60, exceeded: false },
+          },
+        }),
+        { status: 200 },
+      )
+    return new Response("", { status: 404 })
+  }
+  try {
+    const auth = {
+      type: "oauth",
+      access: "a",
+      refresh: "r",
+      expires: Date.now() + 3_600_000,
+      uid: "u1",
+    }
+    const hooks = await QwenWorkAuthPlugin({ client: { auth: { set: async () => {} } } })
+    const out = await hooks.auth.usage(async () => auth)
+    assert.equal(out.error, undefined)
+    assert.equal(Object.hasOwn(out, "balance"), false)
+    assert.equal(out.windows.length, 1)
+    assert.equal(out.windows[0].amount, 40)
+    assert.equal(out.windows[0].limit, 100)
+    assert.equal(out.windows[0].unit, "credits")
+    assert.equal(out.windows[0].used, 40)
   } finally {
     globalThis.fetch = real
   }
