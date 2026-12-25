@@ -1,9 +1,12 @@
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import { QwenWorkAuthPlugin, _internal } from "./index.js"
 
-const { parseAccountContext } = _internal
+const { parseAccountContext, runtimeModel } = _internal
+const PROVIDER_ID = "qwenwork-magpie"
+const LEGACY_PROVIDER_ID = "qwenwork"
 const NOW = Date.parse("2026-12-24T09:00:00Z")
 const DAY = 24 * 60 * 60
 
@@ -221,25 +224,56 @@ test("wallets alone are enough to show usage", () => {
 
 test("no quota and no wallets keeps the existing error", () => {
   const out = parseAccountContext({ data: { plan: { name: "Free" } } }, undefined, NOW)
-  assert.equal(out.error, "QwenWork (magpie-qwen): the account reports no credits")
+  assert.equal(out.error, "QwenWork: the account reports no credits")
 })
 
-test("the provider keeps its id but shows a distinguishable name", async () => {
+test("the provider registers only the temporary id and derives every location from it", async () => {
   const hooks = await QwenWorkAuthPlugin()
-  assert.equal(hooks.provider.id, "qwenwork")
-  assert.equal(hooks.auth.methods[0].label, "Sign in with QwenWork (magpie-qwen)")
+  assert.equal(hooks.provider.id, PROVIDER_ID)
+  assert.equal(hooks.auth.provider, PROVIDER_ID)
+  assert.equal(hooks.auth.methods[0].label, "Sign in with QwenWork")
+  assert.equal(runtimeModel({ id: "flash", name: "标准" }).providerID, PROVIDER_ID)
   const config = {}
   await hooks.config(config)
-  assert.equal(config.provider.qwenwork.name, "QwenWork (magpie-qwen)")
+  assert.deepEqual(Object.keys(config.provider), [PROVIDER_ID])
+  assert.equal(config.provider[PROVIDER_ID].name, "QwenWork")
+  assert.equal(config.provider[PROVIDER_ID].api, "https://gateway.qwenwork.cn")
+  assert.equal(config.provider[LEGACY_PROVIDER_ID], undefined)
 })
 
-test("package metadata shows the same temporary name and an official PNG icon", () => {
+test("index.js has no hardcoded legacy provider key", () => {
+  const src = readFileSync(new URL("./index.js", import.meta.url), "utf8")
+  const code = src
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .split("\n")
+    .map((line) => line.replace(/(^|[^:])\/\/.*$/, "$1"))
+    .join("\n")
+  assert.doesNotMatch(code, /["'`]qwenwork["'`]/)
+  assert.match(src, /id: "qwenwork-magpie"/)
+})
+
+test("package metadata shows QwenWork and the Qoder official SVG icon", () => {
   const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"))
-  assert.equal(pkg.magpie.name, "QwenWork (magpie-qwen) 千问办公")
-  assert.match(pkg.magpie.icon, /^data:image\/png;base64,/)
-  const bytes = Buffer.from(pkg.magpie.icon.slice("data:image/png;base64,".length), "base64")
-  assert.ok(bytes.length < 1024 * 1024, "icon stays under Magpie's 1 MB limit")
-  assert.deepEqual([...bytes.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  assert.equal(pkg.magpie.name, "QwenWork")
+  assert.doesNotMatch(pkg.magpie.icon, /^data:image\/png/)
+  assert.match(pkg.magpie.icon, /^data:image\/svg\+xml;base64,/)
+  const svg = Buffer.from(pkg.magpie.icon.slice("data:image/svg+xml;base64,".length), "base64")
+  assert.ok(svg.length < 1024 * 1024, "icon stays under Magpie's 1 MB limit")
+  const text = svg.toString("utf8")
+  assert.match(text, /^<svg[^>]*viewBox="0 0 206 206"/)
+  assert.match(text, /<rect width="206" height="206" rx="52" fill="#F3F3F3"\/>/)
+  assert.doesNotMatch(text, /<title|<script/)
+  assert.equal(
+    createHash("sha256").update(svg).digest("hex"),
+    "427999f3c4220e711a50a13694d1867523e510a143f3accced1e52627e6a6752",
+  )
+})
+
+test("README documents the temporary id, Qoder icon source and re-login", () => {
+  const readme = readFileSync(new URL("./README.md", import.meta.url), "utf8")
+  assert.match(readme, /qwenwork-magpie/)
+  assert.match(readme, /https:\/\/qoder\.com\/favIcon\.svg/)
+  assert.match(readme, /重新登录/)
 })
 
 test("auth.usage reads account-context and wallets for a personal account", async () => {

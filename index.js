@@ -73,11 +73,11 @@ const site = {
   modelScene: "qwork",
   clientType: "6",
   businessProduct: "qoder_work",
-  id: "qwenwork",
-  // Temporary, distinguishable display name: the upstream
-  // @magpie-community/opencode-qoder-auth plugin also calls its provider
-  // "QwenWork". The ID stays "qwenwork" so stored auth and config still match.
-  name: "QwenWork (magpie-qwen)",
+  id: "qwenwork-magpie",
+  // The upstream @magpie-community/opencode-qoder-auth plugin also registers
+  // a "QwenWork" provider with the ID "qwenwork". The temporary ID lets both
+  // plugins load side by side; auth saved under "qwenwork" does not carry over.
+  name: "QwenWork",
   walletsPath: "/api/v1/adapter/user/wallets",
   api: "https://gateway.qwenwork.cn",
   usagePath: "/api/v1/adapter/user/account-context?include=user,plan,quota",
@@ -709,7 +709,7 @@ const parseAccountContext = (ctx, wallets, now = Date.now()) => {
   if (!out.windows?.length && out.balance === undefined) out.error = `${site.name}: the account reports no credits`
   return out
 }
-export const _internal = { parseAccountContext }
+export const _internal = { parseAccountContext, runtimeModel }
 
 // Model catalog, capabilities and context windows.
 const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"]
@@ -2326,7 +2326,7 @@ async function* events(body, tools = []) {
   }
   if (nameless)
     console.warn(
-      `qwenwork: dropped ${nameless} native tool call${nameless > 1 ? "s" : ""} the model never named (plugins#579)`,
+      `${site.id}: dropped ${nameless} native tool call${nameless > 1 ? "s" : ""} the model never named (plugins#579)`,
     )
   yield { stop: a.sawTool ? "tool_calls" : fr === "length" ? "length" : "stop", usage }
 }

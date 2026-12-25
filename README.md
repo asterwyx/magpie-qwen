@@ -2,14 +2,21 @@
 
 千问办公（QwenWork）国内公有云订阅的 [Magpie](https://usemagpie.ai) /
 [OpenCode](https://opencode.ai) 提供商插件。它以 OpenCode v1 插件形状导出，
-提供商 ID 为 `qwenwork`。
+提供商 ID 为临时值 `qwenwork-magpie`。
 
 这是非官方插件，与千问办公或 Magpie 官方无隶属关系。运行时只有单文件
 `index.js`，不引入第三方依赖。
 
-展示名为 **QwenWork (magpie-qwen) 千问办公**，这是便于与同机其他插件并排
-测试的临时名称，不是千问办公或 QwenWork 的官方产品名；提供商 ID 仍为
-`qwenwork`，已有登录态与配置继续有效。
+展示名为 **QwenWork**（中文产品名即千问办公），本仓库与千问办公或 QwenWork
+官方无隶属关系。
+
+提供商 ID 暂用 `qwenwork-magpie`，避免与同时安装的上游
+`@magpie-community/opencode-qoder-auth`（其 provider 列表包含 `qwenwork`）
+冲突，两个插件的 provider 可以同时加载、互不覆盖。该 ID 是临时值，仅代表
+本仓库；上游协议字段（如 `qoder_work`、`qwork`）保持不变。模型 ID 前缀为
+`qwenwork-magpie/`（例如 `qwenwork-magpie/flash`）。Magpie 按 provider ID
+保存登录态，升级自旧 ID `qwenwork` 的版本后旧登录态不会命中新 ID，需要在
+Magpie 中重新登录一次。
 
 ## 安装
 
@@ -42,11 +49,11 @@ Plugins → Discover → Unofficial, on GitHub 中。
 ## 使用
 
 1. 安装插件并重启或重新加载 Magpie。
-2. 在 Plugins 中找到 **QwenWork (magpie-qwen) 千问办公**，点击
-   **Sign in with QwenWork (magpie-qwen)**。
+2. 在 Plugins 中找到 **QwenWork**，点击 **Sign in with QwenWork**。
 3. 按打开的浏览器页面登录千问办公账号并授权设备；插件每 2 秒轮询一次，
    最多等待 15 分钟。登录方式为设备登录（PKCE），不提供 PAT，也没有每日签到。
-4. 登录后提供商标识只有 `qwenwork`，可在模型列表中选择账号可用的模型。
+4. 登录后提供商标识为 `qwenwork-magpie`，模型 ID 前缀为
+   `qwenwork-magpie/`，可在模型列表中选择账号可用的模型。
 
 ## 登录与凭据
 
@@ -94,23 +101,22 @@ Plugins → Discover → Unofficial, on GitHub 中。
 
 ## 范围
 
-本仓库只包含国内公有云 `qwenwork`。它不包含上游包里的 `qoder`、
-`qoder-cn`、`qoder-team`、`qwenwork-intl`、`qwenwork-enterprise`，也不提供
-企业专属域、VPC、PAT 或签到功能。
+本仓库只包含国内公有云 `qwenwork-magpie` 提供商。它不包含上游包里的
+`qoder`、`qoder-cn`、`qoder-team`、`qwenwork`、`qwenwork-intl`、
+`qwenwork-enterprise`，也不提供企业专属域、VPC、PAT 或签到功能。
 
 ## 许可与来源
 
 - 本仓库代码以 MIT 许可发布，见 `LICENSE`。
 - 从 [magpie-community/plugins](https://github.com/magpie-community/plugins)
   的 `packages/qoder` 0.2.113（提交
-  `dbfeb82a3c9ff4388e4751bcf417fc87c34dfa24`）提取 `qwenwork` 提供商。
+  `dbfeb82a3c9ff4388e4751bcf417fc87c34dfa24`）提取 `qwenwork` 提供商，
+  本仓库以临时 ID `qwenwork-magpie` 注册。
 - 协议与 COSY 签名实现来自 [CLIProxyAPI](https://github.com/ufec/CLIProxyAPI)，
   其 MIT 许可与署名见 `LICENSE-CLIProxyAPI`。
 - `index.js` 头部保留了上述上游版权与 MIT 许可声明。
-- 图标为千问办公官方品牌图标，取自官网 `https://qwenwork.cn/` 的
-  `site.webmanifest`（192×192 PNG，清单地址
-  `https://qwenwork.cn/site.webmanifest`，图片地址
-  `https://img.alicdn.com/imgextra/i3/O1CN01TxNzoS22WgJRIVk6y_!!6000000007128-2-tps-192-192.png`），
-  以 `data:image/png;base64` 内嵌于 `package.json` 的 `magpie.icon`。图标版权
-  归千问办公 / 阿里巴巴所有，仅用于标识本插件所连接的官方服务，不在本仓库
-  MIT 许可范围内。
+- 图标为 Qoder 官方图标，取自 Qoder 官网 `https://qoder.com/favIcon.svg`
+  （206×206 SVG，浅色圆角底配 Qoder 图形，深浅主题下均可辨认），去除换行后
+  以 `data:image/svg+xml;base64` 内嵌于 `package.json` 的 `magpie.icon`。
+  图标版权归 Qoder 官方所有，仅用于标识本插件所连接的服务，不在本仓库 MIT
+  许可范围内。
