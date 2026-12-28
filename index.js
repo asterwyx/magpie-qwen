@@ -534,10 +534,14 @@ const unwrap = (v) =>
   v?.data && typeof v.data === "object" && !Array.isArray(v.data) ? v.data : v && typeof v === "object" ? v : {}
 const finite = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined)
 const POOLS = [
-  { key: "daily_credits", id: "daily", name: "Daily credits" },
-  { key: "monthly_credits", id: "monthly", name: "Monthly credits" },
-  { key: "longterm_credits", id: "long-term", name: "Long-term credits" },
+  { key: "daily_credits", id: "daily", name: "每日积分" },
+  { key: "monthly_credits", id: "monthly", name: "每月积分" },
+  { key: "longterm_credits", id: "long-term", name: "长期积分" },
 ]
+// The usage card shows only the two pools that also route the account. The
+// daily pool stays in POOLS so batches still reconcile against every pool's
+// total, but it never becomes a window.
+const WALLET_POOLS = new Set(["monthly", "long-term"])
 const instant = (v) => {
   if (typeof v === "number" && Number.isFinite(v)) return v < 1e11 ? v * 1000 : v
   if (typeof v === "string" && v.trim()) {
@@ -659,30 +663,27 @@ const walletWindows = (w, now) => {
   for (const pool of POOLS) {
     const p = d[pool.key]
     const total = p && typeof p === "object" ? finite(p.total_balance ?? p.totalBalance) : undefined
-    if (total !== undefined && total > 0) pools.push({ ...pool, total, batches: [] })
+    if (total !== undefined && total >= 0) pools.push({ ...pool, total, batches: [] })
   }
   if (!pools.length) return []
   const batches = walletBatches(w, now)
-  attributeBatches(pools, batches)
-  if (batches.length && pools.length > 1 && pools.some((p) => !p.batches.length)) attributeFallback(pools, batches)
-  return pools.map((pool) => {
-    // A wallet is a reading, not the allowance: aside keeps it out of
-    // routing and account caps while the card still shows it.
+  // Only pools with credits hold batches; a zero pool is shown as spent but
+  // takes no reset from the grants that belong to the others.
+  const funded = pools.filter((p) => p.total > 0)
+  attributeBatches(funded, batches)
+  if (batches.length && funded.length > 1 && funded.some((p) => !p.batches.length)) attributeFallback(funded, batches)
+  return pools.filter((pool) => WALLET_POOLS.has(pool.id)).map((pool) => {
+    // A wallet is the allowance: its balance and reset are what Magpie
+    // routes on, so it is never set aside.
     const win = {
       name: pool.name,
       balance: pool.total,
-      unit: "credits",
-      display: `${num(pool.total)} credits`,
-      balanceText: `${num(pool.total)} credits`,
-      aside: true,
+      unit: "积分",
+      display: `${num(pool.total)} 积分`,
     }
     const first = pool.batches[0]
     if (!first) return win
     const resetsAt = new Date(first.at).toISOString()
-    if (pool.id === "daily") {
-      // A daily grant runs a day, so its window began a day before it ends.
-      return { ...win, resetsAt, span: 86400, startsAt: new Date(first.at - DAY).toISOString() }
-    }
     if (pool.id === "monthly") {
       const month = monthWindow(first.at, first.iso)
       return month ? { ...win, resetsAt, ...month } : { ...win, resetsAt }
@@ -697,34 +698,14 @@ const walletWindows = (w, now) => {
     }
   })
 }
-const nextLapse = (w, now) => {
-  const d = unwrap(w)
-  const list = (d.active_wallets ?? d.activeWallets)?.wallets
-  if (!Array.isArray(list)) return null
-  let at = 0
-  let left = 0
-  for (const x of list) {
-    const b = finite(x?.balance)
-    if (b === undefined || b <= 0) continue
-    const to = x.valid_to ?? x.validTo
-    const t = typeof to === "string" && to.trim() ? Date.parse(to) : NaN
-    if (!Number.isFinite(t)) return null
-    if (t <= now) continue
-    if (!at || t < at) [at, left] = [t, b]
-    else if (t === at) left += b
-  }
-  return at ? { at, left } : null
-}
-const parseAccountContext = (ctx, wallets, now = Date.now()) => {
-  const data = unwrap(ctx)
-  const q = data.quota && typeof data.quota === "object" && !Array.isArray(data.quota) ? data.quota : null
-  const out = {}
-  if (data.plan?.name) out.plan = String(data.plan.name)
-  const refresh = data.plan?.next_refresh_date ?? data.plan?.next_due_date
-  const refreshAt = instant(refresh)
-  if (refreshAt !== undefined) out.until = new Date(refreshAt).toISOString()
+// A business account has no wallet endpoint; its plan quota is all Magpie
+// can show. Personal accounts never fall back to it: their card is the two
+// wallet windows alone.
+const quotaWindows = (q, refreshAt, refresh) => {
+  if (!q) return []
+  const out = []
   const quotaWindow = (used, display, extra = {}) => {
-    const w = { name: "Credits", used, display, ...extra }
+    const w = { name: "积分", used, display, ...extra }
     if (refreshAt !== undefined) {
       w.resetsAt = new Date(refreshAt).toISOString()
       const month = monthWindow(refreshAt, refresh)
@@ -732,45 +713,70 @@ const parseAccountContext = (ctx, wallets, now = Date.now()) => {
     }
     return w
   }
-  if (q) {
-    const total = finite(q.total)
-    const remaining = finite(q.remaining)
-    const used = finite(q.used) ?? (total !== undefined && remaining !== undefined ? total - remaining : undefined)
-    if (total !== undefined && total > 0 && used !== undefined && used >= 0) {
-      const left = remaining ?? Math.max(0, total - used)
-      const leftPct = Math.min(100, Math.max(0, (100 * left) / total))
-      out.windows = [
-        quotaWindow(
-          Math.min(100, (100 * used) / total),
-          `used ${num(used)} / total ${num(total)} credits · remaining ${num(left)} (${num(leftPct)}%)`,
-          { amount: used, limit: total, unit: "credits" },
-        ),
-      ]
-    }
-    if (remaining !== undefined) {
-      const exceeded =
-        q.exceeded === true || q.is_quota_exceeded === true || q.isQuotaExceeded === true || remaining <= 0
-      if (!out.windows && exceeded) out.windows = [quotaWindow(100, "no credits left")]
-      if (!out.windows) {
-        const next = wallets ? nextLapse(wallets, now) : null
-        out.windows = [
-          {
-            name: "Credits",
-            balance: remaining,
-            unit: "credits",
-            display: `${num(remaining)} credits`,
-            ...(next ? { runsOutAt: new Date(next.at).toISOString(), runsOut: Math.min(remaining, next.left) } : {}),
-          },
-        ]
-      }
+  const total = finite(q.total)
+  const remaining = finite(q.remaining)
+  const used = finite(q.used) ?? (total !== undefined && remaining !== undefined ? total - remaining : undefined)
+  if (total !== undefined && total > 0 && used !== undefined && used >= 0) {
+    const left = remaining ?? Math.max(0, total - used)
+    const leftPct = Math.min(100, Math.max(0, (100 * left) / total))
+    out.push(
+      quotaWindow(
+        Math.min(100, (100 * used) / total),
+        `已用 ${num(used)} / 共 ${num(total)} 积分 · 剩余 ${num(left)} (${num(leftPct)}%)`,
+        { amount: used, limit: total, unit: "积分" },
+      ),
+    )
+  }
+  if (remaining !== undefined) {
+    const exceeded =
+      q.exceeded === true || q.is_quota_exceeded === true || q.isQuotaExceeded === true || remaining <= 0
+    if (!out.length && exceeded) out.push(quotaWindow(100, "积分已用完"))
+    if (!out.length) {
+      out.push({ name: "积分", balance: remaining, unit: "积分", display: `${num(remaining)} 积分` })
     }
   }
-  const walletWins = wallets ? walletWindows(wallets, now) : []
-  if (walletWins.length) out.windows = [...(out.windows ?? []), ...walletWins]
-  if (!out.windows?.length) out.error = `${site.name}: the account reports no credits`
   return out
 }
-export const _internal = { parseAccountContext, cardNameOf, accountIdOf, migratedAccountId, sameAccount, runtimeModel }
+// Whether a quota says the account still has credits. A personal account
+// whose wallet read failed must not be called spent on quota alone: it gets
+// no window rather than a false "no credits" error.
+const quotaHasCredits = (q) => {
+  if (!q) return false
+  if (q.exceeded === true || q.is_quota_exceeded === true || q.isQuotaExceeded === true) return false
+  const total = finite(q.total)
+  const used = finite(q.used)
+  const remaining = finite(q.remaining)
+  if (remaining !== undefined) return remaining > 0
+  return total !== undefined && used !== undefined && total > used
+}
+const parseAccountContext = (ctx, wallets, now = Date.now(), personal = true) => {
+  const data = unwrap(ctx)
+  const q = data.quota && typeof data.quota === "object" && !Array.isArray(data.quota) ? data.quota : null
+  const out = {}
+  if (data.plan?.name) out.plan = String(data.plan.name)
+  const refresh = data.plan?.next_refresh_date ?? data.plan?.next_due_date
+  const refreshAt = instant(refresh)
+  if (refreshAt !== undefined) out.until = new Date(refreshAt).toISOString()
+  const walletWins = wallets ? walletWindows(wallets, now) : []
+  if (personal) {
+    if (walletWins.length) out.windows = walletWins
+    else if (!quotaHasCredits(q)) out.error = `${site.name}: 账号未返回可用积分`
+  } else {
+    const wins = quotaWindows(q, refreshAt, refresh)
+    if (wins.length) out.windows = wins
+    else out.error = `${site.name}: 账号未返回可用积分`
+  }
+  return out
+}
+export const _internal = {
+  parseAccountContext,
+  walletWindows,
+  cardNameOf,
+  accountIdOf,
+  migratedAccountId,
+  sameAccount,
+  runtimeModel,
+}
 
 // Model catalog, capabilities and context windows.
 const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"]
@@ -2785,12 +2791,13 @@ export async function QwenWorkAuthPlugin({ client } = {}) {
       const storedName = typeof cred?.cardName === "string" ? cred.cardName.trim() : ""
       const cardName = ctxUser ? cardNameOf(ctxUser, ctxUser.email, ctxUser.name) : shownNameOf(storedName)
       const who = cardName ? { user: cardName } : {}
-      if (ctxUser?.is_biz !== true && ctxUser?.isBiz !== true) {
+      const personal = ctxUser?.is_biz !== true && ctxUser?.isBiz !== true
+      if (personal) {
         try {
           wallets = await read(token, site.walletsPath)
         } catch {}
       }
-      return { ...parseAccountContext(env, wallets), signIn, ...who }
+      return { ...parseAccountContext(env, wallets, Date.now(), personal), signIn, ...who }
     } catch (e) {
       return { error: e?.message ?? String(e), signIn: e?.expired ? "expired" : signIn }
     }
